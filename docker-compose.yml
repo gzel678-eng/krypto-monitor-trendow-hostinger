@@ -1,0 +1,32 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3005"
+      KRYPTOTRENDS_DB_PATH: /data/db.sqlite
+      KRYPTOTRENDS_AUTH_USER: ${KRYPTOTRENDS_AUTH_USER:?Set an access username}
+      KRYPTOTRENDS_AUTH_PASSWORD: ${KRYPTOTRENDS_AUTH_PASSWORD:?Set an access password}
+      LLM_PROVIDER: ${LLM_PROVIDER:-local}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      RAG_ENABLED: ${RAG_ENABLED:-false}
+    volumes:
+      - app_data:/data
+    expose:
+      - "3005"
+    networks:
+      - traefik-proxy
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.rule=Host(`${COMPOSE_PROJECT_NAME}.${TRAEFIK_HOST}`)
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.entrypoints=websecure
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.tls.certresolver=letsencrypt
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.server.port=3005
+
+volumes:
+  app_data:
+
+networks:
+  traefik-proxy:
+    external: true
