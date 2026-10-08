@@ -207,7 +207,7 @@ app.get("/api/llm/providers", async (_req, res) => {
     ...PROVIDER_DETAILS[id],
     connected: id === "local" ? true : id === "copilot" || id === "codex" ? null : Boolean(await getProviderSecret(id).catch(() => null)),
   })));
-  res.json({ success: true, providers });
+  res.json({ success: true, credentialMode: process.env.KRYPTOTRENDS_CREDENTIALS_MODE === "environment" ? "environment" : "keyring", providers });
 });
 
 app.get("/api/llm/providers/:id/models", async (req, res) => {
@@ -219,6 +219,9 @@ app.get("/api/llm/providers/:id/models", async (req, res) => {
 });
 
 app.post("/api/llm/connections/:id/key", localMutation, async (req, res) => {
+  if (process.env.KRYPTOTRENDS_CREDENTIALS_MODE === "environment") {
+    return res.status(409).json({ success: false, error: { code: "ENVIRONMENT_MANAGED", message: "Klucz API skonfiguruj w pliku .env na serwerze i uruchom ponownie kontener." } });
+  }
   const providerId = req.params.id;
   if (!isProviderId(providerId) || providerId === "local" || providerId === "copilot" || providerId === "codex") {
     return res.status(400).json({ success: false, error: { code: "INVALID_REQUEST" } });
@@ -243,6 +246,9 @@ app.post("/api/llm/connections/:id/test", localMutation, async (req, res) => {
 });
 
 app.post("/api/llm/connections/:id/disconnect", localMutation, async (req, res) => {
+  if (process.env.KRYPTOTRENDS_CREDENTIALS_MODE === "environment") {
+    return res.status(409).json({ success: false, error: { code: "ENVIRONMENT_MANAGED", message: "Usuń klucz z pliku .env na serwerze i uruchom ponownie kontener." } });
+  }
   if (!isProviderId(req.params.id) || req.params.id === "local" || req.params.id === "copilot" || req.params.id === "codex") {
     return res.status(400).json({ success: false, error: { code: "INVALID_REQUEST" } });
   }
