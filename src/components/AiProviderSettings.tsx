@@ -17,6 +17,7 @@ type Provider = {
   authMode: string;
   connected: boolean | null;
 };
+type CredentialMode = "environment" | "keyring";
 type Model = { id: string; label: string };
 
 const billingLabel: Record<"local" | "subscription" | "api", string> = {
@@ -33,6 +34,7 @@ export default function AiProviderSettings({
   onChange: (provider: LlmProviderChoice) => void;
 }) {
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [credentialMode, setCredentialMode] = useState<CredentialMode>("keyring");
   const [providerId, setProviderId] = useState<LlmProviderChoice>(getStoredLlmProvider);
   const [models, setModels] = useState<Model[]>([]);
   const [modelId, setModelId] = useState(() => getStoredModel(getStoredLlmProvider()));
@@ -47,7 +49,11 @@ export default function AiProviderSettings({
     try {
       const response = await fetch("/api/llm/providers");
       const data = await response.json();
-      if (data.success) setProviders(data.providers);
+      if (data.success) {
+        setProviders(data.providers);
+        setCredentialMode(data.credentialMode === "environment" ? "environment" : "keyring");
+        if (data.credentialMode === "environment") setKey("");
+      }
     } catch {
       setStatus("Błąd pobierania listy dostawców.");
     }
@@ -380,7 +386,7 @@ export default function AiProviderSettings({
                 </p>
               )}
 
-              {providerId === "openrouter" && (
+              {providerId === "openrouter" && credentialMode !== "environment" && (
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
@@ -394,7 +400,16 @@ export default function AiProviderSettings({
                 </div>
               )}
 
-              {selected.billing === "api" && (
+              {selected.billing === "api" && credentialMode === "environment" && (
+                <p className="pt-2 text-xs text-slate-300">
+                  {selected.connected
+                    ? "Klucz API jest skonfigurowany po stronie serwera."
+                    : "Brak klucza API. Dodaj OPENROUTER_API_KEY do pliku .env na VPS i uruchom ponownie kontener."}
+                  {providerId !== "openrouter" && " Dla tego dostawcy ustaw odpowiednią zmienną środowiskową."}
+                </p>
+              )}
+
+              {selected.billing === "api" && credentialMode !== "environment" && (
                 <div className="pt-2">
                   <label className="text-xs text-slate-400 block mb-1.5 font-medium">Klucz API ({selected.label})</label>
                   <div className="flex gap-2">
