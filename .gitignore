@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example_
+node_modules/
+dist/
+*.sqlite
+*.sqlite-*
+*.bak
+*.old
+*.zip
