@@ -14,10 +14,11 @@ const ENV_KEYS: Partial<Record<ProviderId, string>> = {
 
 export async function getProviderSecret(providerId: ProviderId, store: CredentialStore = credentialStore): Promise<string | null> {
   if (providerId === "local" || providerId === "copilot" || providerId === "codex") return null;
-  const saved = await store.get(providerId);
-  if (saved) return saved;
   const envName = ENV_KEYS[providerId];
-  return envName ? process.env[envName]?.trim() || null : null;
+  const fromEnvironment = envName ? process.env[envName]?.trim() : "";
+  if (fromEnvironment) return fromEnvironment;
+  if (process.env.KRYPTOTRENDS_CREDENTIALS_MODE === "environment") return null;
+  return await store.get(providerId);
 }
 
 export async function listAvailableModels(
