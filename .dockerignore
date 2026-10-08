@@ -1,0 +1,17 @@
+node_modules
+dist
+.git
+.venv
+.env.local
+.env
+db.sqlite
+db.sqlite-*
+*.sqlite
+*.sqlite.bak
+*.bak
+*.old
+*.zip
+Hostinger login*.txt
+_mojibake_backups
+tests
+docs
