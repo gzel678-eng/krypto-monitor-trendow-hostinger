@@ -66,8 +66,14 @@ function calculateMACD(prices: number[]) {
 
 export default function App() {
   // --- States ---
+  const [currentDateTime, setCurrentDateTime] = useState<Date>(() => new Date());
   const [scrollProgress, setScrollProgress] = useState<number>(0);
   const mainScrollRef = React.useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setCurrentDateTime(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const handleMainScroll = () => {
     if (!mainScrollRef.current) return;
@@ -3073,14 +3079,14 @@ export default function App() {
         </main>
       </div>
 
-      {/* FOOTER AREA - Complete visual fidelity matching High Density spec with Clock */}
+      {/* FOOTER AREA */}
       <footer className="h-8 border-t border-slate-800 bg-slate-950 flex items-center px-4 justify-between text-[10px] text-slate-500 shrink-0 select-none">
         <div className="flex gap-4">
           <span>
             Sentyment Globalny: <span className="text-amber-500 font-bold uppercase tracking-widest">Chciwość (72)</span>
           </span>
           <span className="hidden md:inline">
-            Ostatnia korelacja API: {new Date().toLocaleDateString()} {new Date().toLocaleTimeString()}
+            Aktualna data i godzina: {currentDateTime.toLocaleDateString("pl-PL", { day: "2-digit", month: "2-digit", year: "numeric" })} {currentDateTime.toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
           </span>
         </div>
 
