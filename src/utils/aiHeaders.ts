@@ -1,19 +1,11 @@
+import { DEFAULT_PROVIDER_MODELS } from "../../llm/providerSelection";
+
 export type LlmProviderChoice = "local" | "copilot" | "codex" | "openrouter" | "gemini" | "anthropic" | "openai";
 
 const PROVIDER_STORAGE_KEY = "kryptotrends_llm_provider_id";
 const MODEL_STORAGE_KEY = "kryptotrends_llm_model_id";
 const LOCAL_MODEL_STORAGE_KEY = "kryptotrends_local_llm_model";
 const PROVIDERS: LlmProviderChoice[] = ["local", "copilot", "codex", "openrouter", "gemini", "anthropic", "openai"];
-
-export const DEFAULT_PROVIDER_MODELS: Record<LlmProviderChoice, string> = {
-  local: "qwen2.5:14b",
-  gemini: "gemini-2.5-flash",
-  copilot: "gpt-4o",
-  codex: "gpt-4o",
-  openrouter: "google/gemini-2.5-flash",
-  openai: "gpt-4o-mini",
-  anthropic: "claude-3-5-haiku-20241022",
-};
 
 export function getStoredGeminiApiKey(): string {
   return localStorage.getItem("kryptotrends_gemini_api_key")?.trim() || "";
@@ -91,4 +83,3 @@ export function getEffectiveProviderLabel(): string {
   const model = getStoredModel(provider);
   return `${names[provider]}${model ? `: ${model}` : ""}`;
 }
-

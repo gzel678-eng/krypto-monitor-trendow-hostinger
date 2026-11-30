@@ -1,4 +1,4 @@
-import fs from "fs";
+﻿import fs from "fs";
 import path from "path";
 import Database from "better-sqlite3";
 import { fetchHistoricalSeries } from "./marketData";
@@ -98,6 +98,8 @@ const ARTICLES_FILE = path.join(process.cwd(), "scraped_articles.json");
 const SQLITE_FILE = process.env.KRYPTOTRENDS_DB_PATH || path.join(process.cwd(), "db.sqlite");
 
 const sqlDb = new Database(SQLITE_FILE);
+sqlDb.pragma("journal_mode = WAL");
+sqlDb.pragma("busy_timeout = 5000");
 
 // Tworzenie tabel
 sqlDb.exec(`
@@ -196,6 +198,11 @@ sqlDb.exec(`
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
   );
+
+  CREATE INDEX IF NOT EXISTS idx_alerts_active_asset ON alerts(isActive, assetType);
+  CREATE INDEX IF NOT EXISTS idx_transactions_filter ON transactions(isDemo, assetType, symbol, date);
+  CREATE INDEX IF NOT EXISTS idx_portfolio_history_ts ON portfolio_history(timestamp);
+  CREATE INDEX IF NOT EXISTS idx_portfolio_history_modes_ts ON portfolio_history_modes(isDemo, timestamp);
 `);
 
 sqlDb.exec(`
@@ -762,4 +769,12 @@ export function getPushSubscriptions(): any[] {
 export function deletePushSubscription(endpoint: string): boolean {
   const result = sqlDb.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").run(endpoint);
   return result.changes > 0;
+}
+
+export function closeDatabase() {
+  try {
+    sqlDb.close();
+  } catch (err) {
+    console.error("[SQLITE] Error closing database:", err);
+  }
 }

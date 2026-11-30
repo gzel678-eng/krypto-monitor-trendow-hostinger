@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from "react";
 import ReactMarkdown from "react-markdown";
 import { CryptoData, PriceAlert, PortfolioCoin, PortfolioHistoryPoint, SearchTrendResult, NotificationLog } from "./types";
-import { PortfolioHistory } from "./components/PortfolioHistory";
+const PortfolioHistory = React.lazy(() => import("./components/PortfolioHistory").then((m) => ({ default: m.PortfolioHistory })));
+const MainPriceChart = React.lazy(() => import("./components/MainPriceChart").then((m) => ({ default: m.MainPriceChart })));
+import { fetchHistoricalCached } from "./utils/historicalCache";
 import { playAlertSound } from "./utils/audio";
 import { getVerifiedPrice } from "./utils/portfolioValuation";
 import {
@@ -11,16 +13,16 @@ import {
   setStoredLlmProvider,
   type LlmProviderChoice,
 } from "./utils/aiHeaders";
-import AiProviderSettings from "./components/AiProviderSettings";
+const AiProviderSettings = React.lazy(() => import("./components/AiProviderSettings"));
 import { CryptoList } from "./components/CryptoList";
-import { TechnicalAnalysis } from "./components/TechnicalAnalysis";
-import { MarketNews } from "./components/MarketNews";
-import { ExpertConsensusWidget } from "./components/ExpertConsensusWidget";
+const TechnicalAnalysis = React.lazy(() => import("./components/TechnicalAnalysis").then((m) => ({ default: m.TechnicalAnalysis })));
+const MarketNews = React.lazy(() => import("./components/MarketNews").then((m) => ({ default: m.MarketNews })));
+const ExpertConsensusWidget = React.lazy(() => import("./components/ExpertConsensusWidget").then((m) => ({ default: m.ExpertConsensusWidget })));
 import { IndexConstituentsWidget } from "./components/IndexConstituentsWidget";
-import { BacktesterWidget } from "./components/BacktesterWidget";
-import { InvestorJournal } from "./components/InvestorJournal";
+const BacktesterWidget = React.lazy(() => import("./components/BacktesterWidget").then((m) => ({ default: m.BacktesterWidget })));
+const InvestorJournal = React.lazy(() => import("./components/InvestorJournal").then((m) => ({ default: m.InvestorJournal })));
 import { detectPatterns } from "./utils/patternRecognition";
-import { DCAOptimizerWidget } from "./components/DCAOptimizerWidget";
+const DCAOptimizerWidget = React.lazy(() => import("./components/DCAOptimizerWidget").then((m) => ({ default: m.DCAOptimizerWidget })));
 import {
   TrendingUp,
   TrendingDown,
@@ -52,28 +54,28 @@ import {
 import {
   calculateEMA,
   calculateRSI as calculateRSIArray,
-  calculateMACD as calculateSharedMACD,
+  calculateMACDSeries as calculateMACD,
 } from "./utils/technicalIndicators";
 
-function calculateMACD(prices: number[]) {
-  const macd = calculateSharedMACD(prices);
-  return {
-    macdLine: macd.map((m) => m.macd),
-    signalLine: macd.map((m) => m.signal),
-    histogram: macd.map((m) => m.histogram),
-  };
-}
-
-export default function App() {
-  // --- States ---
+function FooterClock() {
   const [currentDateTime, setCurrentDateTime] = useState<Date>(() => new Date());
-  const [scrollProgress, setScrollProgress] = useState<number>(0);
-  const mainScrollRef = React.useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => setCurrentDateTime(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  return (
+    <span className="hidden md:inline">
+      Aktualna data i godzina: {currentDateTime.toLocaleDateString("pl-PL", { day: "2-digit", month: "2-digit", year: "numeric" })} {currentDateTime.toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+    </span>
+  );
+}
+
+export default function App() {
+  // --- States ---
+  const [scrollProgress, setScrollProgress] = useState<number>(0);
+  const mainScrollRef = React.useRef<HTMLElement | null>(null);
 
   const handleMainScroll = () => {
     if (!mainScrollRef.current) return;
@@ -520,6 +522,7 @@ export default function App() {
     prices: number[];
     volumes: number[];
     labels: string[];
+    timestamps?: number[];
     loading: boolean;
     opens?: number[];
     highs?: number[];
@@ -543,17 +546,17 @@ export default function App() {
     else if (chartInterval === "1W") apiInterval = "7D";
 
     const symbolParam = selectedCoin.symbol;
-    const assetTypeParam = selectedCoin.assetType || "crypto";
+    const assetTypeParam = (selectedCoin.assetType as "crypto" | "gpw") || "crypto";
 
-    fetch(`/api/historical?symbol=${symbolParam}&interval=${apiInterval}&assetType=${assetTypeParam}`)
-      .then(res => res.json())
+    fetchHistoricalCached(symbolParam, apiInterval, assetTypeParam)
       .then(data => {
         if (isMounted) {
           if (data.success && data.prices && data.prices.length > 0) {
             setMainChartData({
               prices: data.prices,
               volumes: data.volumes || [],
-              labels: data.labels,
+              labels: data.labels || [],
+              timestamps: data.timestamps || [],
               loading: false,
               opens: data.opens || [],
               highs: data.highs || [],
@@ -1572,11 +1575,15 @@ export default function App() {
             </div>
 
             {activeMainTab === "news" && (
-              <MarketNews onAddNotification={trackCustomNotification} />
+              <React.Suspense fallback={<div className="p-6 text-xs font-mono text-slate-400">Ładowanie wiadomości...</div>}>
+                <MarketNews onAddNotification={trackCustomNotification} />
+              </React.Suspense>
             )}
 
             {activeMainTab === "backtest" && (
-              <BacktesterWidget selectedCoin={selectedCoin} />
+              <React.Suspense fallback={<div className="p-6 text-xs font-mono text-slate-400">Ładowanie backtestera...</div>}>
+                <BacktesterWidget selectedCoin={selectedCoin} />
+              </React.Suspense>
             )}
 
             {activeMainTab === "journal" && (
@@ -1820,74 +1827,19 @@ export default function App() {
                       <div className="border-b border-emerald-300 w-full"></div>
                     </div>
 
-                    {/* Dynamic graph drawing from mainChartData points */}
+                    {/* Interactive lightweight-charts graph from mainChartData points */}
                     {selectedCoin && mainChartData.prices && mainChartData.prices.length > 1 ? (
-                      <svg className="w-full h-32 overflow-visible" viewBox="0 0 1000 150" preserveAspectRatio="none">
-                        <defs>
-                          <linearGradient id="gradient-area" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor={chartColor} stopOpacity="0.15" />
-                            <stop offset="100%" stopColor={chartColor} stopOpacity="0" />
-                          </linearGradient>
-                        </defs>
-
-                        {/* Shaded Volume Bars Histogram (Bankier.pl style) */}
-                        {mainChartData.volumes && mainChartData.volumes.length > 0 && (
-                          <g className="volume-bars" opacity="0.3">
-                            {mainChartData.volumes.map((vol, idx) => {
-                              const x = (idx / (mainChartData.volumes.length - 1)) * 1000;
-                              const maxVol = Math.max(...mainChartData.volumes) || 1;
-                              const barHeight = (vol / maxVol) * 35; // Maximum height of 35px
-                              const y = 145 - barHeight;
-                              const isUp = idx === 0 ? selectedCoin.change24h >= 0 : mainChartData.prices[idx] >= mainChartData.prices[idx - 1];
-                              const barColor = isUp ? "#10b981" : "#ef4444";
-                              return (
-                                <rect
-                                  key={idx}
-                                  x={x - 2.5}
-                                  y={y}
-                                  width={5}
-                                  height={barHeight}
-                                  fill={barColor}
-                                  rx={1}
-                                />
-                              );
-                            })}
-                          </g>
-                        )}
-
-                        {/* Background shaded area */}
-                        <path
-                          d={`M 0 150 ${mainChartData.prices
-                            .map((val, idx) => {
-                              const x = (idx / (mainChartData.prices.length - 1)) * 1000;
-                              const min = Math.min(...mainChartData.prices);
-                              const max = Math.max(...mainChartData.prices);
-                              const range = max - min || 1;
-                              const y = 140 - ((val - min) / range) * 110 - 15;
-                              return `L ${x.toFixed(1)} ${y.toFixed(1)}`;
-                            })
-                            .join(" ")} L 1000 150 Z`}
-                          fill="url(#gradient-area)"
+                      <React.Suspense fallback={<div className="h-[155px] flex items-center justify-center text-slate-500 font-mono text-xs">Ładowanie wykresu...</div>}>
+                        <MainPriceChart
+                          prices={mainChartData.prices}
+                          volumes={mainChartData.volumes}
+                          timestamps={mainChartData.timestamps}
+                          chartColor={chartColor}
+                          interval={chartInterval}
+                          currencyPrefix={activeAssetTab === "gpw" ? "" : "$"}
+                          currencySuffix={activeAssetTab === "gpw" ? " zł" : ""}
                         />
-
-                        {/* Neon foreground stroke */}
-                        <path
-                          d={mainChartData.prices
-                            .map((val, idx) => {
-                              const x = (idx / (mainChartData.prices.length - 1)) * 1000;
-                              const min = Math.min(...mainChartData.prices);
-                              const max = Math.max(...mainChartData.prices);
-                              const range = max - min || 1;
-                              const y = 140 - ((val - min) / range) * 110 - 15;
-                              return `${idx === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
-                            })
-                            .join(" ")}
-                          fill="none"
-                          stroke={chartColor}
-                          strokeWidth="3.5"
-                          strokeLinecap="round"
-                        />
-                      </svg>
+                      </React.Suspense>
                     ) : mainChartData.loading ? (
                       <div className="flex-1 flex items-center justify-center text-slate-500 font-mono text-xs">
                         Ładowanie danych historycznych...
@@ -2008,7 +1960,9 @@ export default function App() {
 
                 {/* GAUGE & EXPERT SUGGESTIONS SCORE PANEL */}
                 <div id="expert-consensus-section" className="scroll-mt-14">
-                  <ExpertConsensusWidget selectedCoin={selectedCoin} />
+                  <React.Suspense fallback={<div className="p-4 text-xs font-mono text-slate-400">Ładowanie konsensusu ekspertów...</div>}>
+                    <ExpertConsensusWidget selectedCoin={selectedCoin} />
+                  </React.Suspense>
                 </div>
 
                 {/* Core AI Tech Advisor component rendered dynamically */}
@@ -2584,7 +2538,9 @@ export default function App() {
 
                   {portfolioTab === "holdings" && (
                     <div className="space-y-4">
-                      <PortfolioHistory points={portfolioHistory} startedAt={portfolioTrackingStartedAt} firstTransactionAt={portfolioFirstTransactionAt} backfillRunning={portfolioBackfillRunning} backfillErrors={portfolioBackfillErrors} assetType={activeAssetTab} currency={portfolioCurrency} usdPlnRate={usdPlnRate} />
+                      <React.Suspense fallback={<div className="p-4 text-xs font-mono text-slate-400">Ładowanie historii portfela...</div>}>
+        <PortfolioHistory points={portfolioHistory} startedAt={portfolioTrackingStartedAt} firstTransactionAt={portfolioFirstTransactionAt} backfillRunning={portfolioBackfillRunning} backfillErrors={portfolioBackfillErrors} assetType={activeAssetTab} currency={portfolioCurrency} usdPlnRate={usdPlnRate} />
+      </React.Suspense>
                       {/* Overall Value Indicator */}
                       <div className="bg-slate-950/80 p-4 border border-slate-850 rounded-xl relative overflow-hidden">
                         <div className="flex justify-between items-center mb-1">
@@ -3037,7 +2993,9 @@ export default function App() {
 
                 {/* WIDGET 2.5: DCA Optimizer Widget */}
                 <div className={`p-4 lg:p-6 ${rightPanelTab !== "dca" ? "hidden" : ""}`}>
-                  <DCAOptimizerWidget selectedCoin={selectedCoin} historicalPrices={mainChartData.prices} activeInterval={chartInterval} />
+                  <React.Suspense fallback={<div className="p-4 text-xs font-mono text-slate-400">Ładowanie symulatora DCA...</div>}>
+        <DCAOptimizerWidget selectedCoin={selectedCoin} historicalPrices={mainChartData.prices} activeInterval={chartInterval} />
+      </React.Suspense>
                 </div>
 
                 {/* WIDGET 3: Live System Events and Triggered Notifications logs */}
@@ -3085,9 +3043,7 @@ export default function App() {
           <span>
             Sentyment Globalny: <span className="text-amber-500 font-bold uppercase tracking-widest">Chciwość (72)</span>
           </span>
-          <span className="hidden md:inline">
-            Aktualna data i godzina: {currentDateTime.toLocaleDateString("pl-PL", { day: "2-digit", month: "2-digit", year: "numeric" })} {currentDateTime.toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-          </span>
+          <FooterClock />
         </div>
 
         <div className="flex gap-4 items-center font-mono">
@@ -3174,7 +3130,11 @@ export default function App() {
         </button>
       </div>
 
-      {showSettingsModal && <AiProviderSettings onClose={() => setShowSettingsModal(false)} onChange={setLlmProvider} />}
+      {showSettingsModal && (
+        <React.Suspense fallback={null}>
+          <AiProviderSettings onClose={() => setShowSettingsModal(false)} onChange={setLlmProvider} />
+        </React.Suspense>
+      )}
 
     </div>
   );

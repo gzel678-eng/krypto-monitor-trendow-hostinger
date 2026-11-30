@@ -9,7 +9,7 @@
     "start": "node dist/server.js",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "npx tsx tests/portfolioValidation.test.ts && npx tsx tests/portfolioHistory.test.ts && npx tsx tests/portfolioHistoryReconstruction.test.ts && npx tsx tests/dcaSimulation.test.ts && npx tsx tests/verifiedPrices.test.ts && npx tsx tests/demoBalance.test.ts && npx tsx tests/portfolioValuation.test.ts && npx tsx tests/llmRouting.test.ts && npx tsx tests/llmCredentials.test.ts && npx tsx tests/llmAdapters.test.ts && npx tsx tests/copilotAdapter.test.ts && npx tsx tests/providerCatalog.test.ts && npx tsx tests/openrouterAuth.test.ts && npx tsx tests/aiSettings.test.ts && npx tsx tests/llmSources.test.ts"
+    "test": "tsx tests/runAll.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.128.0",

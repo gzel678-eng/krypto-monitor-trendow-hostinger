@@ -1,4 +1,4 @@
-export interface FetchWithRetryOptions {
+﻿export interface FetchWithRetryOptions {
   timeoutMs?: number;
   retries?: number;
   retryDelayMs?: number;

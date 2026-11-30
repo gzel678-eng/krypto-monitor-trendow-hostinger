@@ -12,7 +12,7 @@ export function calculateSMA(prices: number[], period: number): number[] {
       result.push(0);
     } else {
       const sum = prices.slice(i - period + 1, i + 1).reduce((a, b) => a + b, 0);
-      result.push(parseFloat((sum / period).toFixed(4)));
+      result.push(sum / period);
     }
   }
   return result;
@@ -37,10 +37,10 @@ export function calculateEMA(prices: number[], period: number): number[] {
     if (i < period - 1) {
       ema.push(prices[i]);
     } else if (i === period - 1) {
-      ema.push(parseFloat(sma.toFixed(4)));
+      ema.push(sma);
     } else {
       const val = prices[i] * k + ema[i - 1] * (1 - k);
-      ema.push(parseFloat(val.toFixed(4)));
+      ema.push(val);
     }
   }
   return ema;
@@ -99,9 +99,9 @@ export function calculateBollingerBands(prices: number[], period = 20, multiplie
     const variance = slice.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / period;
     const stdDev = Math.sqrt(variance);
     bands.push({
-      middle: parseFloat(mean.toFixed(4)),
-      upper: parseFloat((mean + multiplier * stdDev).toFixed(4)),
-      lower: parseFloat((mean - multiplier * stdDev).toFixed(4)),
+      middle: mean,
+      upper: mean + multiplier * stdDev,
+      lower: mean - multiplier * stdDev,
     });
   }
   return bands;
@@ -112,9 +112,18 @@ export interface MACDResult { macd: number; signal: number; histogram: number; }
 export function calculateMACD(prices: number[], fastPeriod = 12, slowPeriod = 26, signalPeriod = 9): MACDResult[] {
   const fastEMA = calculateEMA(prices, fastPeriod);
   const slowEMA = calculateEMA(prices, slowPeriod);
-  const macdLine = fastEMA.map((v, i) => parseFloat((v - slowEMA[i]).toFixed(4)));
+  const macdLine = fastEMA.map((v, i) => v - slowEMA[i]);
   const signalLine = calculateEMA(macdLine, signalPeriod);
-  return macdLine.map((macd, i) => ({ macd, signal: signalLine[i], histogram: parseFloat((macd - signalLine[i]).toFixed(4)) }));
+  return macdLine.map((macd, i) => ({ macd, signal: signalLine[i], histogram: macd - signalLine[i] }));
+}
+
+export function calculateMACDSeries(prices: number[], fastPeriod = 12, slowPeriod = 26, signalPeriod = 9) {
+  const macd = calculateMACD(prices, fastPeriod, slowPeriod, signalPeriod);
+  return {
+    macdLine: macd.map((m) => m.macd),
+    signalLine: macd.map((m) => m.signal),
+    histogram: macd.map((m) => m.histogram),
+  };
 }
 
 // DCA‑specific helpers (aliases)

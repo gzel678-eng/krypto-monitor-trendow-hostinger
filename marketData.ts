@@ -1,4 +1,4 @@
-import { fetchWithRetry } from "./fetchUtils";
+﻿import { fetchWithRetry } from "./fetchUtils";
 const YAHOO_FETCH_HEADERS = {
   "User-Agent": "Mozilla/5.0 (compatible; KryptoTrends/1.0)",
 };
@@ -23,6 +23,15 @@ export interface HistoricalSeries {
   opens?: number[];
   highs?: number[];
   lows?: number[];
+}
+
+export interface YahooOhlcvSeries {
+  prices: number[];
+  volumes: number[];
+  timestamps: number[];
+  opens: number[];
+  highs: number[];
+  lows: number[];
 }
 
 export interface TechnicalMetrics {
@@ -137,51 +146,148 @@ function getHistoricalParams(interval: string, assetType: "crypto" | "gpw") {
   return { binanceInterval, limit };
 }
 
-async function fetchGpwHistorical(symbol: string, interval: string): Promise<HistoricalSeries | null> {
-  const yahooSymbol = toYahooGpwSymbol(symbol);
-  const { yahooInterval, yahooRange } = getHistoricalParams(interval, "gpw") as {
-    yahooInterval: string;
-    yahooRange: string;
-  };
-
-  const response = await fetchWithRetry(
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?interval=${yahooInterval}&range=${yahooRange}`,
-    { headers: YAHOO_FETCH_HEADERS },
-    { timeoutMs: 8000, retries: 2, retryDelayMs: 600 }
-  );
-  if (!response.ok) return null;
-
-  const json = (await response.json()) as any;
-  const result = json?.chart?.result?.[0];
-  if (!result) return null;
-
-  const rawClose = result.indicators?.quote?.[0]?.close || [];
-  const rawVolume = result.indicators?.quote?.[0]?.volume || [];
-  const rawTimestamps = result.timestamp || [];
-  const rawOpen = result.indicators?.quote?.[0]?.open || [];
-  const rawHigh = result.indicators?.quote?.[0]?.high || [];
-  const rawLow = result.indicators?.quote?.[0]?.low || [];
+function parseYahooChartResult(result: any): YahooOhlcvSeries {
+  const rawClose = result?.indicators?.quote?.[0]?.close || [];
+  const rawVolume = result?.indicators?.quote?.[0]?.volume || [];
+  const rawTimestamps = result?.timestamp || [];
+  const rawOpen = result?.indicators?.quote?.[0]?.open || [];
+  const rawHigh = result?.indicators?.quote?.[0]?.high || [];
+  const rawLow = result?.indicators?.quote?.[0]?.low || [];
 
   const prices: number[] = [];
   const volumes: number[] = [];
-  const labels: string[] = [];
+  const timestamps: number[] = [];
   const opens: number[] = [];
   const highs: number[] = [];
   const lows: number[] = [];
 
   rawClose.forEach((val: unknown, idx: number) => {
-    if (val !== null && typeof val === "number" && rawTimestamps[idx]) {
-      prices.push(parseFloat(val.toFixed(2)));
-      volumes.push(typeof rawVolume[idx] === "number" ? rawVolume[idx] : 0);
-      labels.push(new Date(rawTimestamps[idx] * 1000).toISOString());
-      
-      opens.push(typeof rawOpen[idx] === "number" ? parseFloat(rawOpen[idx].toFixed(2)) : parseFloat(val.toFixed(2)));
-      highs.push(typeof rawHigh[idx] === "number" ? parseFloat(rawHigh[idx].toFixed(2)) : parseFloat(val.toFixed(2)));
-      lows.push(typeof rawLow[idx] === "number" ? parseFloat(rawLow[idx].toFixed(2)) : parseFloat(val.toFixed(2)));
+    if (val !== null && typeof val === "number" && Number.isFinite(val) && rawTimestamps[idx]) {
+      const closeVal = parseFloat(val.toFixed(2));
+      prices.push(closeVal);
+      volumes.push(typeof rawVolume[idx] === "number" && Number.isFinite(rawVolume[idx]) ? rawVolume[idx] : 0);
+      timestamps.push(rawTimestamps[idx]);
+      opens.push(typeof rawOpen[idx] === "number" && Number.isFinite(rawOpen[idx]) ? parseFloat(rawOpen[idx].toFixed(2)) : closeVal);
+      highs.push(typeof rawHigh[idx] === "number" && Number.isFinite(rawHigh[idx]) ? parseFloat(rawHigh[idx].toFixed(2)) : closeVal);
+      lows.push(typeof rawLow[idx] === "number" && Number.isFinite(rawLow[idx]) ? parseFloat(rawLow[idx].toFixed(2)) : closeVal);
     }
   });
 
-  return prices.length > 0 ? { prices, volumes, labels, opens, highs, lows } : null;
+  return { prices, volumes, timestamps, opens, highs, lows };
+}
+
+function getBucketKey(timestampSec: number, targetInterval: "1d" | "1wk" | "1mo"): string {
+  const warsawDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Warsaw" }).format(new Date(timestampSec * 1000));
+  if (targetInterval === "1d") return warsawDate;
+  if (targetInterval === "1mo") return warsawDate.slice(0, 7);
+  // 1wk: Monday of the Warsaw calendar week
+  const [y, m, d] = warsawDate.split("-").map(Number);
+  const utcDay = new Date(Date.UTC(y, m - 1, d));
+  const dayOfWeek = (utcDay.getUTCDay() + 6) % 7; // Monday = 0
+  utcDay.setUTCDate(utcDay.getUTCDate() - dayOfWeek);
+  return utcDay.toISOString().slice(0, 10);
+}
+
+export function aggregateHourlyOhlcv(hourly: YahooOhlcvSeries, targetInterval: "1d" | "1wk" | "1mo"): YahooOhlcvSeries {
+  const buckets = new Map<string, { open: number; high: number; low: number; close: number; volume: number; timestamp: number }>();
+
+  for (let i = 0; i < hourly.prices.length; i++) {
+    const key = getBucketKey(hourly.timestamps[i], targetInterval);
+    const existing = buckets.get(key);
+    if (!existing) {
+      buckets.set(key, {
+        open: hourly.opens[i],
+        high: hourly.highs[i],
+        low: hourly.lows[i],
+        close: hourly.prices[i],
+        volume: hourly.volumes[i],
+        timestamp: hourly.timestamps[i],
+      });
+    } else {
+      existing.high = Math.max(existing.high, hourly.highs[i]);
+      existing.low = Math.min(existing.low, hourly.lows[i]);
+      existing.close = hourly.prices[i];
+      existing.volume += hourly.volumes[i];
+      existing.timestamp = hourly.timestamps[i];
+    }
+  }
+
+  const prices: number[] = [];
+  const volumes: number[] = [];
+  const timestamps: number[] = [];
+  const opens: number[] = [];
+  const highs: number[] = [];
+  const lows: number[] = [];
+
+  for (const b of buckets.values()) {
+    prices.push(b.close);
+    volumes.push(b.volume);
+    timestamps.push(b.timestamp);
+    opens.push(b.open);
+    highs.push(b.high);
+    lows.push(b.low);
+  }
+
+  return { prices, volumes, timestamps, opens, highs, lows };
+}
+
+export async function fetchYahooGpwChart(
+  symbol: string,
+  yahooInterval: string,
+  yahooRange: string
+): Promise<YahooOhlcvSeries | null> {
+  const yahooSymbol = toYahooGpwSymbol(symbol);
+  const fetchChart = async (iv: string, rng: string): Promise<YahooOhlcvSeries | null> => {
+    const response = await fetchWithRetry(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?interval=${iv}&range=${rng}`,
+      { headers: YAHOO_FETCH_HEADERS },
+      { timeoutMs: 10000, retries: 2, retryDelayMs: 600 }
+    );
+    if (!response.ok) return null;
+    const json = (await response.json()) as any;
+    const result = json?.chart?.result?.[0];
+    if (!result) return null;
+    return parseYahooChartResult(result);
+  };
+
+  const primary = await fetchChart(yahooInterval, yahooRange);
+  if (primary && primary.prices.length >= 2) {
+    return primary;
+  }
+
+  // Yahoo Finance returns only 1 point for 1d/1wk/1mo on several GPW indices (WIG20.WA, WIG.WA, etc.).
+  // Fall back to 1h candles (available up to 2y) and aggregate them into daily/weekly/monthly bars.
+  if (yahooInterval === "1d" || yahooInterval === "1wk" || yahooInterval === "1mo") {
+    const hourly = await fetchChart("1h", "2y");
+    if (hourly && hourly.prices.length >= 2) {
+      const aggregated = aggregateHourlyOhlcv(hourly, yahooInterval);
+      if (aggregated.prices.length >= 2) {
+        return aggregated;
+      }
+      return hourly;
+    }
+  }
+
+  return primary && primary.prices.length > 0 ? primary : null;
+}
+
+async function fetchGpwHistorical(symbol: string, interval: string): Promise<HistoricalSeries | null> {
+  const { yahooInterval, yahooRange } = getHistoricalParams(interval, "gpw") as {
+    yahooInterval: string;
+    yahooRange: string;
+  };
+
+  const series = await fetchYahooGpwChart(symbol, yahooInterval, yahooRange);
+  if (!series || series.prices.length === 0) return null;
+
+  return {
+    prices: series.prices,
+    volumes: series.volumes,
+    labels: series.timestamps.map((ts) => new Date(ts * 1000).toISOString()),
+    opens: series.opens,
+    highs: series.highs,
+    lows: series.lows,
+  };
 }
 
 async function fetchCryptoHistorical(symbol: string, interval: string): Promise<HistoricalSeries | null> {

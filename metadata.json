@@ -1,0 +1,6 @@
+{
+  "name": "Monitor Trendów Krypto i Alerty",
+  "description": "System śledzenia cen kryptowalut, analizy technicznej i trendów wyszukiwania w Google, wyposażony we wskazówki inwestycyjne AI oraz powiadomienia push o alertach cenowych.",
+  "requestFramePermissions": ["notifications"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

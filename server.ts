@@ -15,10 +15,6 @@ import express from "express";
 import { createHash, timingSafeEqual } from "node:crypto";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { credentialStore } from "./llm/credentials";
-import { getProviderSecret, listAvailableModels, PROVIDER_DETAILS } from "./llm/providerCatalog";
-import { isProviderId, LlmError, PROVIDER_IDS } from "./llm/providerSelection";
-import { consumeOpenRouterAuth, createOpenRouterAuth } from "./llm/openrouterAuth";
 import webpush from "web-push";
 import { fetchWithRetry } from "./fetchUtils";
 import {
@@ -31,6 +27,8 @@ import {
 } from "./llm";
 import {
   fetchHistoricalSeries,
+  fetchYahooGpwChart,
+  toYahooGpwSymbol,
   buildVerifiedPriceMap,
   computeTechnicalMetrics,
   formatMetricsForPrompt,
@@ -42,32 +40,18 @@ import {
   buildAlgorithmicStructuredTips,
   formatRagContext,
 } from "./tipsAnalysis";
-import { retrieveRelevantContext, scheduleRagRefresh, getRagStatus, addDynamicDocuments } from "./rag";
+import { retrieveRelevantContext, scheduleRagRefresh, addDynamicDocuments } from "./rag";
 import {
-  getAlerts,
-  addAlert,
-  toggleAlert,
-  deleteAlert,
-  clearTriggeredAlerts,
-  getNotifications,
-  addNotification,
   evaluateAlerts,
   getTransactions,
-  addTransaction,
-  deleteTransaction,
-  clearTransactionsForSymbol,
-  getPortfolio,
-  getPortfolioHistory,
-  startPortfolioTracking,
   savePortfolioHistory,
-  getAlertsHistory,
-  clearAlertsHistory,
   getPushSubscriptions,
-  savePushSubscription,
   deletePushSubscription,
+  closeDatabase,
 } from "./alertsStore";
-import { normalizeAlertInput, normalizeTransactionInput } from "./portfolioValidation";
 import { backfillPortfolioHistory } from "./portfolioHistoryBackfill";
+import { createLlmRouter } from "./routes/llmRoutes";
+import { createPortfolioAlertsRouter } from "./routes/portfolioAlertsRoutes";
 
 function resolveVapidKeys() {
   const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
@@ -173,18 +157,7 @@ app.use((req, res, next) => {
   res.setHeader("WWW-Authenticate", 'Basic realm="Krypto Monitor", charset="UTF-8"');
   res.status(401).type("text").send("Authentication required");
 });
-app.use(express.json());
-
-// GET /api/llm/config - current AI provider settings (no secrets)
-app.get("/api/llm/config", (req, res) => {
-  res.json({ success: true, config: { ...getLlmConfig(req), rag: getRagStatus() } });
-});
-
-function llmHttpError(res: express.Response, error: unknown) {
-  const code = error instanceof LlmError ? error.code : "PROVIDER_UNAVAILABLE";
-  const status = code === "AUTH_REQUIRED" ? 401 : code === "MODEL_UNAVAILABLE" ? 404 : code === "RATE_LIMITED" ? 429 : 502;
-  res.status(status).json({ success: false, error: { code, message: code } });
-}
+app.use(express.json({ limit: "1mb" }));
 
 function localMutation(req: express.Request, res: express.Response, next: express.NextFunction) {
   const origin = req.headers.origin;
@@ -194,131 +167,19 @@ function localMutation(req: express.Request, res: express.Response, next: expres
     res.status(403).json({ success: false, error: { code: "INVALID_ORIGIN" } });
     return;
   }
-  if (!req.is("application/json")) {
+  const hasBody = Number(req.headers["content-length"] || 0) > 0 || Boolean(req.headers["transfer-encoding"]);
+  if (hasBody && !req.is("application/json")) {
     res.status(415).json({ success: false, error: { code: "INVALID_REQUEST" } });
     return;
   }
   next();
 }
 
-app.get("/api/llm/providers", async (_req, res) => {
-  const providers = await Promise.all(PROVIDER_IDS.map(async (id) => ({
-    id,
-    ...PROVIDER_DETAILS[id],
-    connected: id === "local" ? true : id === "copilot" || id === "codex" ? null : Boolean(await getProviderSecret(id).catch(() => null)),
-  })));
-  res.json({ success: true, credentialMode: process.env.KRYPTOTRENDS_CREDENTIALS_MODE === "environment" ? "environment" : "keyring", providers });
-});
-
-app.get("/api/llm/providers/:id/models", async (req, res) => {
-  if (!isProviderId(req.params.id)) return res.status(404).json({ success: false, error: { code: "PROVIDER_UNAVAILABLE" } });
-  try {
-    const models = await listAvailableModels(req.params.id);
-    res.json({ success: true, models: models.map((id) => ({ id, label: id })) });
-  } catch (error) { llmHttpError(res, error); }
-});
-
-app.post("/api/llm/connections/:id/key", localMutation, async (req, res) => {
-  if (process.env.KRYPTOTRENDS_CREDENTIALS_MODE === "environment") {
-    return res.status(409).json({ success: false, error: { code: "ENVIRONMENT_MANAGED", message: "Klucz API skonfiguruj w pliku .env na serwerze i uruchom ponownie kontener." } });
-  }
-  const providerId = req.params.id;
-  if (!isProviderId(providerId) || providerId === "local" || providerId === "copilot" || providerId === "codex") {
-    return res.status(400).json({ success: false, error: { code: "INVALID_REQUEST" } });
-  }
-  const key = req.body?.key;
-  if (typeof key !== "string" || key.trim().length < 8 || key.length > 8192) {
-    return res.status(400).json({ success: false, error: { code: "INVALID_REQUEST" } });
-  }
-  try {
-    await credentialStore.set(providerId, key.trim());
-    aiCache.clear();
-    res.json({ success: true });
-  } catch (error) { llmHttpError(res, error); }
-});
-
-app.post("/api/llm/connections/:id/test", localMutation, async (req, res) => {
-  if (!isProviderId(req.params.id)) return res.status(400).json({ success: false, error: { code: "INVALID_REQUEST" } });
-  try {
-    const models = await listAvailableModels(req.params.id);
-    res.json({ success: true, modelCount: models.length });
-  } catch (error) { llmHttpError(res, error); }
-});
-
-app.post("/api/llm/connections/:id/disconnect", localMutation, async (req, res) => {
-  if (process.env.KRYPTOTRENDS_CREDENTIALS_MODE === "environment") {
-    return res.status(409).json({ success: false, error: { code: "ENVIRONMENT_MANAGED", message: "Usuń klucz z pliku .env na serwerze i uruchom ponownie kontener." } });
-  }
-  if (!isProviderId(req.params.id) || req.params.id === "local" || req.params.id === "copilot" || req.params.id === "codex") {
-    return res.status(400).json({ success: false, error: { code: "INVALID_REQUEST" } });
-  }
-  try {
-    await credentialStore.delete(req.params.id);
-    aiCache.clear();
-    res.json({ success: true });
-  } catch (error) { llmHttpError(res, error); }
-});
-
-app.post("/api/llm/connections/openrouter/start", localMutation, (_req, res) => {
-  const auth = createOpenRouterAuth(`${_req.protocol}://${_req.get("host")}/api/llm/connections/openrouter/callback`);
-  res.json({ success: true, url: auth.url });
-});
-
-app.get("/api/llm/connections/openrouter/callback", async (req, res) => {
-  const code = String(req.query.code || "");
-  const state = String(req.query.state || "");
-  try {
-    if (!code) throw new LlmError("AUTH_REQUIRED");
-    const verifier = consumeOpenRouterAuth(state);
-    const response = await fetch("https://openrouter.ai/api/v1/auth/keys", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, code_verifier: verifier, code_challenge_method: "S256" }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!response.ok) throw new LlmError("AUTH_REQUIRED");
-    const data = await response.json() as { key?: string };
-    if (!data.key) throw new LlmError("AUTH_REQUIRED");
-    await credentialStore.set("openrouter", data.key);
-    aiCache.clear();
-    res.type("html").send("<p>OpenRouter połączony. Możesz zamknąć tę kartę i wrócić do aplikacji.</p>");
-  } catch {
-    res.status(400).type("html").send("<p>Nie udało się połączyć OpenRouter. Wróć do aplikacji i spróbuj ponownie.</p>");
-  }
-});
-
-app.get("/api/rag/status", (_req, res) => {
-  res.json({ success: true, rag: getRagStatus() });
-});
-
-// Maps app symbols to Yahoo Finance v8/chart tickers (GPW indices use *.WA on Yahoo)
-const GPW_YAHOO_SYMBOL_MAP: Record<string, string> = {
-  "^WIG": "WIG.WA",
-  "^WIG20": "WIG20.WA",
-  "^MWIG40": "MWIG40.WA",
-  "^SWIG80": "SWIG80.WA",
-  "^NCINDEX": "NCINDEX.WA",
-  WIG: "WIG.WA",
-  WIG20: "WIG20.WA",
-  mWIG40: "MWIG40.WA",
-  sWIG80: "SWIG80.WA",
-  NCIndex: "NCINDEX.WA",
-};
+app.use(createLlmRouter(localMutation, () => aiCache.clear()));
 
 const YAHOO_FETCH_HEADERS = {
   "User-Agent": "Mozilla/5.0 (compatible; KryptoTrends-GPW/1.0)",
 };
-
-function toYahooGpwSymbol(symbol: string): string {
-  const direct = GPW_YAHOO_SYMBOL_MAP[symbol];
-  if (direct) return direct;
-  if (symbol.endsWith(".WA")) return symbol.toUpperCase().replace(/\.wa$/i, ".WA");
-  if (symbol.startsWith("^")) {
-    const base = symbol.slice(1).toUpperCase();
-    return base.endsWith(".WA") ? base : `${base}.WA`;
-  }
-  return `${symbol.toUpperCase()}.WA`;
-}
 
 type YahooChartSnapshot = {
   price: number;
@@ -599,9 +460,14 @@ const aiCache = new Map<string, { timestamp: number; data: any }>();
 const AI_CACHE_TTL_MS = 10 * 60 * 1000;
 
 function getAiCacheKey(endpoint: string, body: any, req: express.Request) {
-  const provider = getLlmConfig(req).provider;
-  const model = String(req.headers["x-llm-model-id"] || "default");
-  return `${endpoint}_${provider}_${model}_${JSON.stringify(body)}`;
+  const config = getLlmConfig(req);
+  const model = String(req.headers["x-llm-model-id"] || (config.provider === "local" ? config.localModel : "default"));
+  let normalizedBody = body;
+  if (endpoint === "tips" && body && typeof body === "object") {
+    const { currentPrice: _cp, change24h: _ch, ...stableBody } = body;
+    normalizedBody = stableBody;
+  }
+  return `${endpoint}_${config.provider}_${model}_${JSON.stringify(normalizedBody)}`;
 }
 
 function getCachedAiResponse(key: string) {
@@ -633,6 +499,12 @@ async function fetchBinanceTickers(symbolsList: string[]) {
 }
 
 // Sparkline Mock Generator based on real start/end ranges
+function roundSparklinePrice(value: number, referencePrice: number): number {
+  const absRef = Math.abs(referencePrice);
+  const decimals = absRef > 0 && absRef < 0.01 ? 8 : absRef < 1 ? 4 : 2;
+  return parseFloat(value.toFixed(decimals));
+}
+
 function generateSparkline(currentPrice: number, changePercent: number) {
   const points = 15;
   const arr = [];
@@ -641,7 +513,7 @@ function generateSparkline(currentPrice: number, changePercent: number) {
   for (let i = 0; i < points; i++) {
     // Add minor volatility to sparkline
     const volatility = (Math.random() - 0.5) * (currentPrice * 0.008);
-    arr.push(parseFloat((price + i * step + volatility).toFixed(2)));
+    arr.push(roundSparklinePrice(price + i * step + volatility, currentPrice));
   }
   arr.push(currentPrice);
   return arr;
@@ -769,7 +641,7 @@ function recordPortfolioSnapshots() {
   savePortfolioHistory(prices, timestamp, true);
 }
 
-setInterval(recordPortfolioSnapshots, 60000);
+const snapshotInterval = setInterval(recordPortfolioSnapshots, 60000);
 
 function broadcast(data: any) {
   const message = `data: ${JSON.stringify(data)}\n\n`;
@@ -792,15 +664,40 @@ function handleNewNotifications(notifications: { title: string; body: string }[]
   });
 }
 
+let binanceWs: WebSocket | null = null;
+let wsReconnectDelayMs = 2000;
+let wsReconnectTimer: NodeJS.Timeout | null = null;
+let wsHeartbeatInterval: NodeJS.Timeout | null = null;
+let isShuttingDown = false;
+
 function initBinanceWebSocket() {
+  if (isShuttingDown) return;
   const streams = CRYPTO_SYMBOLS.map((s) => `${s.symbol.toLowerCase()}@ticker`).join("/");
   const wsUrl = `wss://stream.binance.com:9443/stream?streams=${streams}`;
 
   console.log("Connecting to Binance WebSocket:", wsUrl);
   const ws = new WebSocket(wsUrl);
+  binanceWs = ws;
+  let isAlive = true;
 
   ws.on("open", () => {
     console.log("Binance WebSocket stream opened!");
+    wsReconnectDelayMs = 2000;
+    isAlive = true;
+    if (wsHeartbeatInterval) clearInterval(wsHeartbeatInterval);
+    wsHeartbeatInterval = setInterval(() => {
+      if (!isAlive) {
+        console.warn("Binance WebSocket heartbeat timeout; terminating socket.");
+        ws.terminate();
+        return;
+      }
+      isAlive = false;
+      ws.ping();
+    }, 30000);
+  });
+
+  ws.on("pong", () => {
+    isAlive = true;
   });
 
   ws.on("message", async (message: string) => {
@@ -813,7 +710,7 @@ function initBinanceWebSocket() {
         if (!coin) return;
 
         const lastPrice = parseFloat(d.c);
-        const priceChangePercent = parseFloat(d.p);
+        const priceChangePercent = parseFloat(d.P);
         const highPrice = parseFloat(d.h);
         const lowPrice = parseFloat(d.l);
         const volume = parseFloat(d.v);
@@ -833,9 +730,13 @@ function initBinanceWebSocket() {
 
         latestCryptoPrices.set(symbol, coinData);
 
+        const existingBySymbol = new Map<string, any>(
+          (binancePriceCache?.data || []).map((item: any) => [item.symbol, item])
+        );
+
         // Update the REST cache so standard GET requests get fresh WebSocket data instantly
         const results = CRYPTO_SYMBOLS.map((c) => {
-          return latestCryptoPrices.get(c.symbol) || {
+          return latestCryptoPrices.get(c.symbol) || existingBySymbol.get(c.short) || {
             id: c.short.toLowerCase(),
             name: c.name,
             symbol: c.short,
@@ -849,18 +750,16 @@ function initBinanceWebSocket() {
           };
         });
 
-        const { dataSimulated, simulatedCount, liveCount } = computeFeedSimulationStatus(results);
+        const { dataSimulated } = computeFeedSimulationStatus(results);
         binancePriceCache = {
           timestamp: Date.now(),
           data: results,
           dataSimulated,
         };
 
-        // Broadcast immediate updates to SSE clients so frontend charts update in real-time
+        // Broadcast immediate single-coin update to SSE clients; full list is batched every 60s
         try {
           broadcast({ type: "crypto_price", data: coinData });
-          // also provide updated batch so clients that expect the full list stay in sync
-          broadcast({ type: "crypto_prices", data: results });
         } catch (bErr) {
           console.error("Failed to broadcast crypto price update:", bErr);
         }
@@ -881,8 +780,16 @@ function initBinanceWebSocket() {
   });
 
   ws.on("close", () => {
-    console.log("Binance WebSocket closed. Reconnecting in 5 seconds...");
-    setTimeout(initBinanceWebSocket, 5000);
+    if (wsHeartbeatInterval) {
+      clearInterval(wsHeartbeatInterval);
+      wsHeartbeatInterval = null;
+    }
+    if (binanceWs === ws) binanceWs = null;
+    if (isShuttingDown) return;
+    const delay = wsReconnectDelayMs;
+    wsReconnectDelayMs = Math.min(wsReconnectDelayMs * 2, 60000);
+    console.log(`Binance WebSocket closed. Reconnecting in ${Math.round(delay / 1000)}s...`);
+    wsReconnectTimer = setTimeout(initBinanceWebSocket, delay);
   });
 }
 
@@ -949,10 +856,10 @@ async function pollGpwPrices() {
 }
 
 // Start GPW Background streaming poll (every 90s)
-setInterval(pollGpwPrices, 90000);
+const gpwPollInterval = setInterval(pollGpwPrices, 90000);
 
 // Batch broadcast crypto prices to SSE clients every 60s
-setInterval(() => {
+const cryptoBroadcastInterval = setInterval(() => {
   if (binancePriceCache && binancePriceCache.data) {
     broadcast({
       type: "crypto_prices",
@@ -1768,7 +1675,6 @@ app.post("/api/expert-consensus", async (req, res) => {
     return res.json(fallbackData);
   }
 
-  // Helper inside the request handler or outer scope
   const cleanJsonText = (raw: string): string => {
     let text = raw.trim();
     if (text.startsWith("```json")) text = text.slice(7);
@@ -1777,6 +1683,8 @@ app.post("/api/expert-consensus", async (req, res) => {
     text = text.trim();
     const objectMatch = text.match(/\{[\s\S]*\}/);
     if (objectMatch) text = objectMatch[0];
+    // Strip single-line // comments outside URLs (e.g. https://) and trailing commas
+    text = text.replace(/(^|[^:])\/\/[^\r\n]*/g, "$1");
     return text.replace(/,(\s*[\}\]])/g, "$1");
   };
 
@@ -1883,27 +1791,12 @@ async function fetchBacktestHistoricalData(symbol: string, interval: string, ass
     }
 
     try {
-      const response = await fetchWithRetry(
-        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?interval=${yahooInterval}&range=${yahooRange}`,
-        { headers: YAHOO_FETCH_HEADERS },
-        { timeoutMs: 10000, retries: 2, retryDelayMs: 700 }
-      );
-      if (!response.ok) return null;
-      const json = await response.json() as any;
-      const result = json?.chart?.result?.[0];
-      if (!result) return null;
-      const rawClose = result.indicators?.quote?.[0]?.close || [];
-      const rawTimestamps = result.timestamp || [];
-      const prices: number[] = [];
-      const labels: string[] = [];
-
-      rawClose.forEach((val: any, idx: number) => {
-        if (val !== null && typeof val === "number" && rawTimestamps[idx]) {
-          prices.push(parseFloat(val.toFixed(2)));
-          labels.push(new Date(rawTimestamps[idx] * 1000).toISOString());
-        }
-      });
-      return { prices, labels };
+      const series = await fetchYahooGpwChart(symbol, yahooInterval, yahooRange);
+      if (!series || series.prices.length === 0) return null;
+      return {
+        prices: series.prices,
+        labels: series.timestamps.map((ts) => new Date(ts * 1000).toISOString()),
+      };
     } catch (e) {
       return null;
     }
@@ -2213,64 +2106,31 @@ app.get("/api/historical", async (req, res) => {
     }
 
     try {
-      const response = await fetchWithRetry(
-        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?interval=${yahooInterval}&range=${yahooRange}`,
-        { headers: YAHOO_FETCH_HEADERS },
-        { timeoutMs: 10000, retries: 2, retryDelayMs: 700 }
-      );
-      if (!response.ok) {
-        throw new Error(`Yahoo Finance chart API error: ${response.statusText}`);
-      }
-      const json = (await response.json()) as any;
-      const result = json?.chart?.result?.[0];
-      if (!result) {
+      const series = await fetchYahooGpwChart(symbol.toString(), yahooInterval, yahooRange);
+      if (!series || series.prices.length === 0) {
         throw new Error("No data returned from Yahoo Finance");
       }
 
-      const rawClose = result.indicators?.quote?.[0]?.close || [];
-      const rawVolume = result.indicators?.quote?.[0]?.volume || [];
-      const rawTimestamps = result.timestamp || [];
-      const rawOpen = result.indicators?.quote?.[0]?.open || [];
-      const rawHigh = result.indicators?.quote?.[0]?.high || [];
-      const rawLow = result.indicators?.quote?.[0]?.low || [];
-
-      // Filter out null closes and align timestamps
-      const prices: number[] = [];
-      const volumes: number[] = [];
-      const labels: string[] = [];
-      const timestamps: number[] = [];
-      const opens: number[] = [];
-      const highs: number[] = [];
-      const lows: number[] = [];
-
-      rawClose.forEach((val: any, idx: number) => {
-        if (val !== null && typeof val === "number" && rawTimestamps[idx]) {
-          prices.push(parseFloat(val.toFixed(2)));
-          volumes.push(rawVolume[idx] || 0);
-          timestamps.push(rawTimestamps[idx]);
-          opens.push(typeof rawOpen[idx] === "number" ? parseFloat(rawOpen[idx].toFixed(2)) : parseFloat(val.toFixed(2)));
-          highs.push(typeof rawHigh[idx] === "number" ? parseFloat(rawHigh[idx].toFixed(2)) : parseFloat(val.toFixed(2)));
-          lows.push(typeof rawLow[idx] === "number" ? parseFloat(rawLow[idx].toFixed(2)) : parseFloat(val.toFixed(2)));
-          const date = new Date(rawTimestamps[idx] * 1000);
-          if (activeInterval === "1H" || activeInterval === "4H" || activeInterval === "24H") {
-            labels.push(date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-          } else if (activeInterval === "7D" || activeInterval === "30D" || activeInterval === "6M") {
-            labels.push(date.toLocaleDateString([], { month: "short", day: "numeric" }));
-          } else {
-            labels.push(date.toLocaleDateString([], { month: "short", year: "2-digit" }));
-          }
+      const labels = series.timestamps.map((ts) => {
+        const date = new Date(ts * 1000);
+        if (activeInterval === "1H" || activeInterval === "4H" || activeInterval === "24H") {
+          return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        } else if (activeInterval === "7D" || activeInterval === "30D" || activeInterval === "6M") {
+          return date.toLocaleDateString([], { month: "short", day: "numeric" });
+        } else {
+          return date.toLocaleDateString([], { month: "short", year: "2-digit" });
         }
       });
 
       res.json({
         success: true,
-        prices,
-        volumes,
+        prices: series.prices,
+        volumes: series.volumes,
         labels,
-        timestamps,
-        opens,
-        highs,
-        lows,
+        timestamps: series.timestamps,
+        opens: series.opens,
+        highs: series.highs,
+        lows: series.lows,
         visibleCount: limit,
       });
     } catch (error: any) {
@@ -2399,152 +2259,13 @@ app.get("/api/forex/usd-pln", async (req, res) => {
   }
 });
 
-app.get("/api/push/public-key", (req, res) => {
-  res.json({ success: true, publicKey: VAPID_KEYS.publicKey });
-});
-
-app.post("/api/push/subscribe", (req, res) => {
-  const subscription = req.body?.subscription || req.body;
-  if (!subscription?.endpoint) {
-    return res.status(400).json({ success: false, error: "Subscription endpoint is required" });
-  }
-
-  try {
-    const saved = savePushSubscription(subscription);
-    res.json({ success: true, endpoint: saved.endpoint });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message || "Failed to save subscription" });
-  }
-});
-
-app.delete("/api/push/subscribe", (req, res) => {
-  const endpoint = req.body?.endpoint || req.body?.subscription?.endpoint;
-  if (!endpoint) {
-    return res.status(400).json({ success: false, error: "Subscription endpoint is required" });
-  }
-
-  res.json({ success: deletePushSubscription(endpoint) });
-});
-
-
-// --- REST API for Alerts ---
-app.get("/api/alerts", (req, res) => {
-  res.json({ success: true, alerts: getAlerts() });
-});
-
-app.post("/api/alerts", (req, res) => {
-  const normalized = normalizeAlertInput(req.body || {});
-  if (normalized.success === false) {
-    return res.status(400).json({ success: false, error: normalized.error });
-  }
-  const newAlert = addAlert(normalized.value);
-  res.json({ success: true, alert: newAlert });
-});
-
-app.get("/api/alerts/history", (req, res) => {
-  res.json({ success: true, alertsHistory: getAlertsHistory() });
-});
-
-app.delete("/api/alerts/history", (req, res) => {
-  const cleared = clearAlertsHistory();
-  res.json({ success: cleared });
-});
-
-app.put("/api/alerts/:id/toggle", (req, res) => {
-  const updated = toggleAlert(req.params.id);
-  if (updated) {
-    res.json({ success: true, alert: updated });
-  } else {
-    res.status(404).json({ success: false, error: "Alert not found" });
-  }
-});
-
-app.delete("/api/alerts/:id", (req, res) => {
-  const deleted = deleteAlert(req.params.id);
-  res.json({ success: deleted });
-});
-
-app.delete("/api/alerts/triggered", (req, res) => {
-  const remaining = clearTriggeredAlerts();
-  res.json({ success: true, alerts: remaining });
-});
-
-// --- REST API for Notifications ---
-app.get("/api/notifications", (req, res) => {
-  res.json({ success: true, notifications: getNotifications() });
-});
-
-app.post("/api/notifications", (req, res) => {
-  const { title, body, type } = req.body;
-  if (!title || !body || !type) {
-    return res.status(400).json({ success: false, error: "Missing title, body or type" });
-  }
-  const newLog = addNotification(title, body, type);
-  res.json({ success: true, notification: newLog });
-});
-
-// --- REST API for Transactions ---
-app.get("/api/transactions", (req, res) => {
-  res.json({ success: true, transactions: getTransactions() });
-});
-
-app.post("/api/transactions", (req, res) => {
-  const assetType = req.body?.assetType === "gpw" ? "gpw" : "crypto";
-  const isDemo = !!req.body?.isDemo;
-  const symbol = typeof req.body?.symbol === "string" ? req.body.symbol.trim().toUpperCase() : "";
-  const currentHoldingAmount = req.body?.type === "SELL"
-    ? getPortfolio(isDemo).find((coin) => coin.symbol === symbol && (coin.assetType || "crypto") === assetType)?.amount ?? 0
-    : undefined;
-
-  const normalized = normalizeTransactionInput(req.body || {}, { currentHoldingAmount });
-  if (normalized.success === false) {
-    return res.status(400).json({ success: false, error: normalized.error });
-  }
-
-  try {
-    const newTx = addTransaction(normalized.value);
-    recordPortfolioSnapshots();
-    res.json({ success: true, transaction: newTx });
-  } catch (error: any) {
-    res.status(400).json({ success: false, error: error.message || "Invalid transaction" });
-  }
-});
-
-app.delete("/api/transactions/:id", (req, res) => {
-  const deleted = deleteTransaction(req.params.id);
-  if (deleted) recordPortfolioSnapshots();
-  res.json({ success: deleted });
-});
-
-app.delete("/api/transactions/clear/:symbol", (req, res) => {
-  const symbol = req.params.symbol;
-  const isDemo = req.query.isDemo === "true";
-  const assetType = req.query.assetType as "crypto" | "gpw" || "crypto";
-  const cleared = clearTransactionsForSymbol(symbol, isDemo, assetType);
-  if (cleared) recordPortfolioSnapshots();
-  res.json({ success: cleared });
-});
-
-// --- REST API for Portfolio ---
-app.get("/api/portfolio", (req, res) => {
-  const isDemo = req.query.isDemo === "true";
-  res.json({ success: true, portfolio: getPortfolio(isDemo) });
-});
-
-app.get("/api/portfolio/history", (_req, res) => {
-  const isDemo = _req.query.isDemo === "true";
-  const state = isDemo ? portfolioBackfillState.demo : portfolioBackfillState.real;
-  res.json({ success: true, ...getPortfolioHistory(isDemo), backfillRunning: state.running, backfillErrors: state.errors });
-});
-
-app.post("/api/portfolio/history/start", (req, res) => {
-  const isDemo = req.query.isDemo === "true";
-  const state = isDemo ? portfolioBackfillState.demo : portfolioBackfillState.real;
-  const startedAt = startPortfolioTracking(isDemo);
-  recordPortfolioSnapshots();
-  runPortfolioBackfill(isDemo);
-  res.json({ success: true, startedAt, ...getPortfolioHistory(isDemo), backfillRunning: state.running, backfillErrors: state.errors });
-});
+app.use(createPortfolioAlertsRouter({
+  localMutation,
+  vapidPublicKey: VAPID_KEYS.publicKey,
+  recordPortfolioSnapshots,
+  runPortfolioBackfill,
+  portfolioBackfillState,
+}));
 
 
 // Alert evaluation runs inline wherever fresh prices arrive (Binance WS ticks,
@@ -2570,7 +2291,7 @@ const setupVite = async () => {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server is running locally on http://127.0.0.1:${PORT}`);
     console.log(`Please browse: http://localhost:${PORT}`);
 
@@ -2589,6 +2310,35 @@ const setupVite = async () => {
     );
 
   });
+
+  const shutdown = (signal: string) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log(`[SERVER] Received ${signal}, shutting down gracefully...`);
+    clearInterval(snapshotInterval);
+    clearInterval(gpwPollInterval);
+    clearInterval(cryptoBroadcastInterval);
+    if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
+    if (wsHeartbeatInterval) clearInterval(wsHeartbeatInterval);
+    if (binanceWs) {
+      try { binanceWs.close(); } catch {}
+    }
+    for (const client of sseClients) {
+      try { client.end(); } catch {}
+    }
+    sseClients.clear();
+    httpServer.close(() => {
+      closeDatabase();
+      process.exit(0);
+    });
+    setTimeout(() => {
+      closeDatabase();
+      process.exit(0);
+    }, 5000).unref();
+  };
+
+  process.once("SIGINT", () => shutdown("SIGINT"));
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
 };
 
 setupVite();

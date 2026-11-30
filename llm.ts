@@ -4,7 +4,7 @@ import { fetchWithRetry } from "./fetchUtils";
 import { copilotAdapter } from "./llm/copilotProvider";
 import { generateCodexText } from "./llm/codexProvider";
 import { getProviderSecret, listAvailableModels } from "./llm/providerCatalog";
-import { isProviderId, LlmError, type ProviderId } from "./llm/providerSelection";
+import { DEFAULT_PROVIDER_MODELS, isProviderId, LlmError, resolveLlmSelection, type ProviderId } from "./llm/providerSelection";
 import { generateRemoteText } from "./llm/remoteProviders";
 
 export type LlmTask = "tips" | "trends" | "news" | "consensus" | "behavioral-analysis";
@@ -29,9 +29,10 @@ const LOCAL_LLM_BASE_URL = (process.env.LOCAL_LLM_BASE_URL || "http://127.0.0.1:
 const LOCAL_LLM_MODEL = process.env.LOCAL_LLM_MODEL || "qwen2.5:14b";
 const LOCAL_LLM_API_KEY = process.env.LOCAL_LLM_API_KEY || "ollama";
 const LOCAL_LLM_TEMPERATURE = Number(process.env.LOCAL_LLM_TEMPERATURE || "0.25");
-const LOCAL_LLM_MAX_TOKENS = Number(process.env.LOCAL_LLM_MAX_TOKENS || "1800");
+const LOCAL_LLM_MAX_TOKENS = Number(process.env.LOCAL_LLM_MAX_TOKENS || "4096");
 const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || "90000");
-const SERVER_LLM_DEFAULT = (process.env.LLM_PROVIDER || "local").toLowerCase() as LlmProvider;
+const configuredProvider = (process.env.LLM_PROVIDER || "local").trim().toLowerCase();
+const SERVER_LLM_DEFAULT: LlmProvider = isProviderId(configuredProvider) ? configuredProvider : "local";
 
 const geminiClient = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
@@ -79,12 +80,12 @@ Nie dodawaj komentarzy poza JSON. Jeśli nie masz pewności co do URL, użyj pus
 Zwróć odpowiedź WYŁĄCZNIE jako poprawny kod JSON (bez markdown, bez znaków backticks, bez tekstu przed ani po JSON) zgodny z poniższym schematem:
 {
   "recommendation": "KUPUJ" | "TRZYMAJ" | "SPRZEDAJ" | "OBSERWUJ",
-  "score": number, // wiarygodność od 0 do 100
+  "score": number,
   "breakdown": {
     "buy": number,
     "hold": number,
     "sell": number
-  }, // suma buy + hold + sell musi wynosić dokładnie 100
+  },
   "opinions": [
     {
       "name": "Nazwa źródła lub autor (np. Analityk XTB, Bankier.pl, Parkiet, Piotr Cieślak)",
@@ -93,9 +94,10 @@ Zwróć odpowiedź WYŁĄCZNIE jako poprawny kod JSON (bez markdown, bez znaków
       "comment": "1-2 zdania profesjonalnego komentarza po polsku na temat sytuacji rynkowej",
       "url": "Pełny link URL do artykułu źródłowego (jeśli jest dostępny w wynikach wyszukiwania, w przeciwnym razie puste)"
     }
-  ], // wygeneruj dokładnie 3 różne opinie na podstawie prawdziwych źródeł finansowych (np. XTB, Bankier.pl, Parkiet, itp.) wyciągniętych z wyników wyszukiwania. Nie zmyślaj linków, jeśli ich nie znasz.
+  ],
   "aiReasoning": "Zwięzły raport w formacie Markdown po polsku (2-3 krótkie akapity, argumenty za/przeciw, wnioski rynkowe)."
 }
+Wymagania: score od 0 do 100; suma buy + hold + sell musi wynosić dokładnie 100; wygeneruj dokładnie 3 różne opinie na podstawie prawdziwych źródeł finansowych (np. XTB, Bankier.pl, Parkiet). Nie zmyślaj linków — jeśli nie znasz URL, ustaw pusty string. Nie dodawaj komentarzy // w JSON.
 Rekomendacja oraz opinie muszą być w pełni spójne z najświeższymi faktami z wyszukiwarki. Priorytetowo traktuj analizy i wiadomości z oficjalnych portali finansowych, w tym w szczególności z xtb.com.`,
 
   "behavioral-analysis": `Jesteś psychologiem finansowym i doradcą behawioralnym.
@@ -140,15 +142,14 @@ function getGeminiApiKey(req: Request): string | null {
 }
 
 function resolveProvider(req: Request): LlmProvider {
-  const requested = ((req.headers["x-llm-provider-id"] || req.headers["x-llm-provider"]) as string)?.toLowerCase();
-  const hasKey = Boolean(getGeminiApiKey(req));
+  const requested = ((req.headers["x-llm-provider-id"] || req.headers["x-llm-provider"]) as string)?.trim().toLowerCase();
 
-  if (requested && isProviderId(requested)) return requested;
-  if (requested === "local") return "local";
-  if (requested === "gemini") return hasKey ? "gemini" : "local";
+  if (requested && requested !== "auto") {
+    if (isProviderId(requested)) return requested;
+    throw new LlmError("PROVIDER_UNAVAILABLE");
+  }
 
-  if (hasKey) return "gemini";
-  return SERVER_LLM_DEFAULT === "gemini" && process.env.GEMINI_API_KEY ? "gemini" : "local";
+  return SERVER_LLM_DEFAULT;
 }
 
 function getGeminiClient(req: Request) {
@@ -172,18 +173,10 @@ export function isLlmAvailable(req: Request): boolean {
   return true;
 }
 
-const DEFAULT_MODELS: Record<ProviderId, string> = {
-  local: process.env.LOCAL_LLM_MODEL || "qwen2.5:14b",
-  gemini: process.env.GEMINI_MODEL || "gemini-2.5-flash",
-  copilot: "gpt-4o",
-  codex: "gpt-4o",
-  openrouter: "google/gemini-2.5-flash",
-  openai: "gpt-4o-mini",
-  anthropic: "claude-3-5-haiku-20241022",
-};
-
 async function selectedModel(req: Request, provider: ProviderId): Promise<string> {
-  const defaultModel = DEFAULT_MODELS[provider] || "";
+  const defaultModel = provider === "local" ? LOCAL_LLM_MODEL
+    : provider === "gemini" ? GEMINI_MODEL
+      : DEFAULT_PROVIDER_MODELS[provider];
   const requestedHeader = (req.headers["x-llm-model-id"] as string)?.trim();
   const requested = requestedHeader || (provider === "local" ? getLocalLlmModel(req) : defaultModel);
 
@@ -192,20 +185,9 @@ async function selectedModel(req: Request, provider: ProviderId): Promise<string
 
   try {
     const models = await listAvailableModels(provider);
-    if (models.includes(target)) return target;
-
-    // Try fuzzy / normalized match (e.g. "models/gemini-2.5-flash" vs "gemini-2.5-flash", or tag suffixes)
-    const normTarget = target.toLowerCase().replace(/^models\//, "");
-    const matched = models.find((m) => m.toLowerCase().replace(/^models\//, "") === normTarget) ||
-      models.find((m) => m.toLowerCase().includes(normTarget));
-    if (matched) return matched;
-
-    // If available model list is non-empty, use first model or target
-    if (models.length > 0) {
-      console.warn(`[LLM] Model "${target}" not explicitly listed for ${provider}. Using "${models[0]}".`);
-      return models[0];
-    }
+    if (models.length > 0) return resolveLlmSelection(provider, target, models).modelId;
   } catch (err) {
+    if (err instanceof LlmError && err.code === "MODEL_UNAVAILABLE") throw err;
     console.warn(`[LLM] Listing models failed for ${provider}, continuing with target "${target}":`, err);
   }
 
@@ -286,22 +268,33 @@ async function generateGeminiContent(
   throw lastError;
 }
 
-async function generateLocalContent(systemPrompt: string, userPrompt: string, modelName: string) {
+async function generateLocalContent(
+  systemPrompt: string,
+  userPrompt: string,
+  modelName: string,
+  options?: LlmGenerateOptions
+) {
+  const bodyPayload: Record<string, unknown> = {
+    model: modelName,
+    temperature: LOCAL_LLM_TEMPERATURE,
+    max_tokens: LOCAL_LLM_MAX_TOKENS,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt },
+    ],
+  };
+
+  if (options?.responseMimeType === "application/json") {
+    bodyPayload.response_format = { type: "json_object" };
+  }
+
   const response = await fetchWithRetry(`${LOCAL_LLM_BASE_URL}/chat/completions`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${LOCAL_LLM_API_KEY}`,
     },
-    body: JSON.stringify({
-      model: modelName,
-      temperature: LOCAL_LLM_TEMPERATURE,
-      max_tokens: LOCAL_LLM_MAX_TOKENS,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-    }),
+    body: JSON.stringify(bodyPayload),
   }, { timeoutMs: 120000, retries: 1, retryDelayMs: 1000 });
 
   if (!response.ok) {
@@ -310,9 +303,15 @@ async function generateLocalContent(systemPrompt: string, userPrompt: string, mo
   }
 
   const json = (await response.json()) as any;
-  const text = json?.choices?.[0]?.message?.content;
+  const choice = json?.choices?.[0];
+  const text = typeof choice?.message?.content === "string" ? choice.message.content.trim() : "";
   if (!text) {
-    throw new Error("Local LLM returned empty response");
+    const finishReason = choice?.finish_reason || "unknown";
+    const hasReasoning = Boolean(choice?.message?.reasoning || choice?.message?.reasoning_content);
+    console.warn(`[Local LLM] Empty content from ${modelName} (finish_reason=${finishReason}, hasReasoning=${hasReasoning})`);
+    throw new Error(
+      `Local LLM returned empty response (model=${modelName}, finish_reason=${finishReason}${hasReasoning ? ", reasoning exhausted max_tokens" : ""})`
+    );
   }
 
   return {
@@ -332,7 +331,7 @@ export async function generateLlmContent(
 
   if (provider === "local") {
     const modelName = await selectedModel(req, provider);
-    const result = await generateLocalContent(systemPrompt, userPrompt, modelName);
+    const result = await generateLocalContent(systemPrompt, userPrompt, modelName, options);
     return {
       ...result,
       provider: "local",

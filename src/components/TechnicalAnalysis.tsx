@@ -5,13 +5,14 @@ import { CryptoData, PortfolioCoin } from "../types";
 import { Brain, Sparkles, ShieldCheck, AlertCircle, Loader2, Calendar, Clock, RotateCcw, HelpCircle, Plus, Trash2, MessageSquare } from "lucide-react";
 import { AnalysisChatModal } from "./AnalysisChatModal";
 import { AssetIcon } from "./AssetIcon";
+import { fetchHistoricalCached } from "../utils/historicalCache";
 
 import {
   calculateEMA,
   calculateRSI as calculateRSIArray,
   calculateSMA,
   calculateBollingerBands as calculateBands,
-  calculateMACD as calculateSharedMACD,
+  calculateMACDSeries as calculateMACD,
 } from "../utils/technicalIndicators";
 
 function calculateBollingerBands(prices: number[], period = 20, multiplier = 2) {
@@ -20,15 +21,6 @@ function calculateBollingerBands(prices: number[], period = 20, multiplier = 2) 
     middle: bands.map((b) => b.middle),
     upper: bands.map((b) => b.upper),
     lower: bands.map((b) => b.lower),
-  };
-}
-
-function calculateMACD(prices: number[]) {
-  const macd = calculateSharedMACD(prices);
-  return {
-    macdLine: macd.map((m) => m.macd),
-    signalLine: macd.map((m) => m.signal),
-    histogram: macd.map((m) => m.histogram),
   };
 }
 
@@ -56,24 +48,63 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
   const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
   const [lastAnalysis, setLastAnalysis] = useState<any | null>(null);
 
-  // Indicator Display Toggles
-  const [showEMA20, setShowEMA20] = useState<boolean>(false);
-  const [showSMA50, setShowSMA50] = useState<boolean>(false);
-  const [showEMA200, setShowEMA200] = useState<boolean>(true);
-  const [showBB, setShowBB] = useState<boolean>(false);
-  const [showMACD, setShowMACD] = useState<boolean>(false);
+  const loadIndicatorPrefs = () => {
+    try {
+      const raw = localStorage.getItem("ta_indicator_prefs");
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  };
+  const initialPrefs = React.useMemo(() => loadIndicatorPrefs(), []);
 
-  // Custom Price Lines (Support / Resistance)
+  // Indicator Display Toggles (persisted in localStorage)
+  const [showEMA20, setShowEMA20] = useState<boolean>(() => Boolean(initialPrefs.showEMA20));
+  const [showSMA50, setShowSMA50] = useState<boolean>(() => Boolean(initialPrefs.showSMA50));
+  const [showEMA200, setShowEMA200] = useState<boolean>(() => initialPrefs.showEMA200 !== undefined ? Boolean(initialPrefs.showEMA200) : true);
+  const [showBB, setShowBB] = useState<boolean>(() => Boolean(initialPrefs.showBB));
+  const [showMACD, setShowMACD] = useState<boolean>(() => Boolean(initialPrefs.showMACD));
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("ta_indicator_prefs", JSON.stringify({
+        showEMA20,
+        showSMA50,
+        showEMA200,
+        showBB,
+        showMACD,
+      }));
+    } catch {}
+  }, [showEMA20, showSMA50, showEMA200, showBB, showMACD]);
+
+  // Custom Price Lines (Support / Resistance), persisted per symbol
   const [customPriceLines, setCustomPriceLines] = useState<{ id: string; price: number; color: string; title: string }[]>([]);
+  const loadedLinesSymbolRef = React.useRef<string | null>(null);
+
+  useEffect(() => {
+    const sym = selectedCoin?.symbol;
+    if (!sym) return;
+    loadedLinesSymbolRef.current = sym;
+    try {
+      const raw = localStorage.getItem(`ta_price_lines_${sym}`);
+      setCustomPriceLines(raw ? JSON.parse(raw) : []);
+    } catch {
+      setCustomPriceLines([]);
+    }
+  }, [selectedCoin?.symbol]);
+
+  useEffect(() => {
+    const sym = selectedCoin?.symbol;
+    if (!sym || loadedLinesSymbolRef.current !== sym) return;
+    try {
+      localStorage.setItem(`ta_price_lines_${sym}`, JSON.stringify(customPriceLines));
+    } catch {}
+  }, [customPriceLines, selectedCoin?.symbol]);
   const [newCustomPrice, setNewCustomPrice] = useState<string>("");
   const [newCustomPriceColor, setNewCustomPriceColor] = useState<string>("#ef4444");
 
   const chartContainerRef = React.useRef<HTMLDivElement>(null);
   const chartRef = React.useRef<any>(null);
-  const rsiContainerRef = React.useRef<HTMLDivElement>(null);
-  const rsiChartRef = React.useRef<any>(null);
-  const macdContainerRef = React.useRef<HTMLDivElement>(null);
-  const macdChartRef = React.useRef<any>(null);
 
   // Custom caching table to guard against 429 Quota Exceeded and provide blazing-fast tab toggles
   // Format: { [symbol_interval]: full_response_object }
@@ -290,10 +321,13 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
 
     const fetchHistorical = async () => {
       try {
-        const response = await fetch(`/api/historical?symbol=${selectedCoin.symbol}&interval=${activeInterval}&assetType=${selectedCoin.assetType || "crypto"}`);
-        const data = await response.json();
+        const data = await fetchHistoricalCached(
+          selectedCoin.symbol,
+          activeInterval,
+          (selectedCoin.assetType as "crypto" | "gpw") || "crypto"
+        );
         if (isMounted) {
-          if (data.success && data.prices && data.prices.length > 0) {
+          if (data.success && data.prices && data.prices.length >= 2) {
             const vCount = data.visibleCount || 24;
             const visiblePrices = data.prices.slice(-vCount);
             const calculatedMin = Math.min(...visiblePrices);
@@ -430,29 +464,52 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
 
       return {
         time: timeVal,
-        open: parseFloat(openPrice.toFixed(4)),
-        high: parseFloat(highPrice.toFixed(4)),
-        low: parseFloat(lowPrice.toFixed(4)),
-        close: parseFloat(closePrice.toFixed(4)),
+        open: openPrice,
+        high: highPrice,
+        low: lowPrice,
+        close: closePrice,
         volume: volumes[idx] || 0,
       };
-    });
+    })
+      .sort((a, b) => a.time - b.time)
+      .filter((item, idx, arr) => idx === 0 || item.time > arr[idx - 1].time);
   }, [prices, volumes, timestamps, activeInterval, opens, highs, lows]);
 
+  const hasRsiPane = prices.length > 1 && rsi14.length > 0;
+  const hasMacdPane = prices.length > 1 && showMACD && macdData.macdLine.length > 0;
+  const chartTotalHeight = 230 + (hasRsiPane ? 95 : 0) + (hasMacdPane ? 95 : 0);
+
   useEffect(() => {
-    if (!chartContainerRef.current || chartData.length === 0) return;
+    const container = chartContainerRef.current;
+    if (!container || chartData.length === 0) return;
 
     if (chartRef.current) {
       chartRef.current.remove();
       chartRef.current = null;
     }
 
-    const chart = createChart(chartContainerRef.current, {
-      width: chartContainerRef.current.clientWidth || 800,
-      height: 220,
+    const refPrice = chartData[chartData.length - 1]?.close || selectedCoin?.price || 1;
+    const absRef = Math.abs(refPrice);
+    const priceFormat =
+      absRef > 0 && absRef < 0.0001
+        ? { type: "price" as const, precision: 8, minMove: 0.00000001 }
+        : absRef > 0 && absRef < 0.01
+          ? { type: "price" as const, precision: 6, minMove: 0.000001 }
+          : absRef > 0 && absRef < 1
+            ? { type: "price" as const, precision: 4, minMove: 0.0001 }
+            : { type: "price" as const, precision: 2, minMove: 0.01 };
+
+    const chart = createChart(container, {
+      width: container.clientWidth || 800,
+      height: chartTotalHeight,
       layout: {
         background: { color: "#020617" },
         textColor: "#94a3b8",
+        panes: {
+          separatorColor: "rgba(30, 41, 59, 0.7)",
+          separatorHoverColor: "rgba(56, 189, 248, 0.5)",
+          enableResize: true,
+        },
       },
       grid: {
         vertLines: { color: "rgba(30, 41, 59, 0.2)" },
@@ -477,6 +534,7 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
       borderUpColor: "#10b981",
       wickDownColor: "#ef4444",
       wickUpColor: "#10b981",
+      priceFormat,
     });
 
     candlestickSeries.setData(chartData.map((d) => ({
@@ -493,6 +551,7 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
         color: "#facc15",
         lineWidth: 1,
         title: "EMA 20",
+        priceFormat,
       });
       const ema20Data = chartData.map((d, idx) => ({
         time: d.time as any,
@@ -507,6 +566,7 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
         color: "#f97316",
         lineWidth: 1,
         title: "SMA 50",
+        priceFormat,
       });
       const sma50Data = chartData.map((d, idx) => ({
         time: d.time as any,
@@ -521,6 +581,7 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
         color: "#d946ef",
         lineWidth: 2,
         title: "EMA 200",
+        priceFormat,
       });
       const ema200Data = chartData.map((d, idx) => ({
         time: d.time as any,
@@ -535,17 +596,20 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
         color: "rgba(34, 211, 238, 0.4)",
         lineWidth: 1,
         title: "BB Upper",
+        priceFormat,
       });
       const bbMiddleSeries = chart.addSeries(LineSeries, {
         color: "rgba(34, 211, 238, 0.2)",
         lineWidth: 1,
         lineStyle: 1, // dashed
         title: "BB Basis",
+        priceFormat,
       });
       const bbLowerSeries = chart.addSeries(LineSeries, {
         color: "rgba(34, 211, 238, 0.4)",
         lineWidth: 1,
         title: "BB Lower",
+        priceFormat,
       });
 
       bbUpperSeries.setData(chartData.map((d, idx) => ({ time: d.time as any, value: bbData.upper[idx] || d.close })));
@@ -589,41 +653,13 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
       };
     }));
 
-    let rsiChart: any = null;
-    if (rsiContainerRef.current && rsi14.length > 0) {
-      if (rsiChartRef.current) {
-        rsiChartRef.current.remove();
-        rsiChartRef.current = null;
-      }
-
-      rsiChart = createChart(rsiContainerRef.current, {
-        width: rsiContainerRef.current.clientWidth || 800,
-        height: 90,
-        layout: {
-          background: { color: "#020617" },
-          textColor: "#94a3b8",
-        },
-        grid: {
-          vertLines: { color: "rgba(30, 41, 59, 0.2)" },
-          horzLines: { color: "rgba(30, 41, 59, 0.2)" },
-        },
-        timeScale: {
-          borderVisible: false,
-          timeVisible: true,
-          secondsVisible: false,
-        },
-        rightPriceScale: {
-          borderVisible: false,
-        },
-      });
-
-      rsiChartRef.current = rsiChart;
-
-      const rsiSeries = rsiChart.addSeries(LineSeries, {
+    // Pane 1: RSI 14
+    if (hasRsiPane) {
+      const rsiSeries = chart.addSeries(LineSeries, {
         color: "#f59e0b",
         lineWidth: 1,
         title: "RSI 14",
-      });
+      }, 1);
 
       rsiSeries.setData(chartData.map((d, idx) => ({
         time: d.time as any,
@@ -647,56 +683,28 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
         axisLabelVisible: true,
         title: "30",
       });
-
     }
 
-    let macdChart: any = null;
-    if (showMACD && macdContainerRef.current && macdData.macdLine.length > 0) {
-      if (macdChartRef.current) {
-        macdChartRef.current.remove();
-        macdChartRef.current = null;
-      }
-
-      macdChart = createChart(macdContainerRef.current, {
-        width: macdContainerRef.current.clientWidth || 800,
-        height: 90,
-        layout: {
-          background: { color: "#020617" },
-          textColor: "#94a3b8",
-        },
-        grid: {
-          vertLines: { color: "rgba(30, 41, 59, 0.2)" },
-          horzLines: { color: "rgba(30, 41, 59, 0.2)" },
-        },
-        timeScale: {
-          borderVisible: false,
-          timeVisible: true,
-          secondsVisible: false,
-        },
-        rightPriceScale: {
-          borderVisible: false,
-        },
-      });
-
-      macdChartRef.current = macdChart;
-
-      const macdLineSeries = macdChart.addSeries(LineSeries, {
+    // Pane 2 (or 1): MACD
+    if (hasMacdPane) {
+      const macdPaneIdx = hasRsiPane ? 2 : 1;
+      const macdLineSeries = chart.addSeries(LineSeries, {
         color: "#3b82f6",
         lineWidth: 2,
         title: "MACD",
-      });
-      const signalLineSeries = macdChart.addSeries(LineSeries, {
+        priceFormat,
+      }, macdPaneIdx);
+      const signalLineSeries = chart.addSeries(LineSeries, {
         color: "#f43f5e",
         lineWidth: 2,
         title: "Signal",
-      });
-      const histSeries = macdChart.addSeries(HistogramSeries, {
+        priceFormat,
+      }, macdPaneIdx);
+      const histSeries = chart.addSeries(HistogramSeries, {
         color: "rgba(16, 185, 129, 0.5)",
-        priceFormat: {
-          type: "volume",
-        },
-        priceScaleId: "",
-      });
+        priceFormat,
+        priceScaleId: "macd_hist",
+      }, macdPaneIdx);
 
       histSeries.priceScale().applyOptions({
         scaleMargins: {
@@ -726,55 +734,45 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
       }));
     }
 
-    // Synchronize scales (Main, RSI, MACD)
-    const chartsToSync = [chart];
-    if (rsiChart) chartsToSync.push(rsiChart);
-    if (macdChart) chartsToSync.push(macdChart);
-
-    let isSyncing = false;
-    chartsToSync.forEach((currentChart) => {
-      currentChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-        if (isSyncing) return;
-        isSyncing = true;
-        chartsToSync.forEach((otherChart) => {
-          if (otherChart !== currentChart) {
-            otherChart.timeScale().setVisibleLogicalRange(range || null);
-          }
-        });
-        isSyncing = false;
-      });
-    });
+    // Distribute pane heights cleanly
+    const panes = chart.panes();
+    if (panes.length === 2) {
+      panes[0].setStretchFactor(0.7);
+      panes[1].setStretchFactor(0.3);
+    } else if (panes.length === 3) {
+      panes[0].setStretchFactor(0.56);
+      panes[1].setStretchFactor(0.22);
+      panes[2].setStretchFactor(0.22);
+    }
 
     const handleResize = () => {
-      if (chartContainerRef.current && chartRef.current) {
-        chartRef.current.resize(chartContainerRef.current.clientWidth, 220);
-      }
-      if (rsiContainerRef.current && rsiChartRef.current) {
-        rsiChartRef.current.resize(rsiContainerRef.current.clientWidth, 90);
-      }
-      if (macdContainerRef.current && macdChartRef.current) {
-        macdChartRef.current.resize(macdContainerRef.current.clientWidth, 90);
+      if (!container || !chartRef.current) return;
+      const width = container.clientWidth;
+      if (width > 0) {
+        chartRef.current.resize(width, chartTotalHeight);
       }
     };
+
+    const resizeObserver = typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => handleResize())
+      : null;
+    resizeObserver?.observe(container);
     window.addEventListener("resize", handleResize);
 
     return () => {
+      resizeObserver?.disconnect();
       window.removeEventListener("resize", handleResize);
       if (chartRef.current) {
         chartRef.current.remove();
         chartRef.current = null;
       }
-      if (rsiChartRef.current) {
-        rsiChartRef.current.remove();
-        rsiChartRef.current = null;
-      }
-      if (macdChartRef.current) {
-        macdChartRef.current.remove();
-        macdChartRef.current = null;
-      }
     };
   }, [
     chartData,
+    chartTotalHeight,
+    hasRsiPane,
+    hasMacdPane,
+    selectedCoin?.price,
     ema20,
     sma50,
     ema200,
@@ -1068,41 +1066,36 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
               </label>
             </div>
 
-            {/* TradingView Candlestick Chart */}
-            <div ref={chartContainerRef} className="relative h-[220px] w-full bg-[#020617] rounded-lg overflow-hidden border border-slate-900/60" />
-
-            {/* RSI 14 Chart Pane */}
-            {prices.length > 1 && rsi14.length > 0 && (
-              <div className="space-y-1.5 pt-3 border-t border-slate-800/60">
-                <div className="flex justify-between items-center text-[10px] font-mono uppercase tracking-wider text-slate-400">
+            {/* Indicator status badges above unified multi-pane chart */}
+            {(hasRsiPane || hasMacdPane) && (
+              <div className="flex flex-wrap items-center gap-4 text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                {hasRsiPane && (
                   <span className="flex items-center gap-1.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-                    Wskaźnik Siły Względnej RSI (14):{" "}
+                    RSI (14):{" "}
                     <strong className={currentRsi >= 70 ? "text-rose-400" : currentRsi <= 30 ? "text-emerald-400" : "text-amber-400"}>
                       {currentRsi.toFixed(1)}
                     </strong>
                     <span className="text-slate-500 text-[9px] font-normal normal-case font-sans">
-                      ({currentRsi >= 70 ? "Wykupienie / Sygnał Sprzedaży" : currentRsi <= 30 ? "Wyprzedanie / Sygnał Kupna" : "Sentyment Neutralny"})
+                      ({currentRsi >= 70 ? "Wykupienie" : currentRsi <= 30 ? "Wyprzedanie" : "Neutralny"})
                     </span>
                   </span>
-                </div>
-                <div ref={rsiContainerRef} className="relative h-[90px] w-full bg-[#020617] rounded-lg overflow-hidden border border-slate-900/60" />
+                )}
+                {hasMacdPane && (
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse"></span>
+                    MACD (12, 26, 9): <span className="text-slate-300 font-bold">MACD / Sygnał / Histogram</span>
+                  </span>
+                )}
               </div>
             )}
 
-            {/* MACD Chart Pane */}
-            {prices.length > 1 && showMACD && (
-              <div className="space-y-1.5 pt-3 border-t border-slate-800/60">
-                <div className="flex justify-between items-center text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse"></span>
-                    Wskaźnik MACD (12, 26, 9):{" "}
-                    <span className="text-slate-300 font-bold">MACD / Sygnał / Histogram</span>
-                  </span>
-                </div>
-                <div ref={macdContainerRef} className="relative h-[90px] w-full bg-[#020617] rounded-lg overflow-hidden border border-slate-900/60" />
-              </div>
-            )}
+            {/* Unified Multi-Pane TradingView Chart (Candles + Volume + RSI + MACD) */}
+            <div
+              ref={chartContainerRef}
+              style={{ height: `${chartTotalHeight}px` }}
+              className="relative w-full bg-[#020617] rounded-lg overflow-hidden border border-slate-900/60"
+            />
 
             {/* Panel dodawania linii wsparcia/oporu */}
             <div className="pt-3 border-t border-slate-800/65 space-y-2.5">

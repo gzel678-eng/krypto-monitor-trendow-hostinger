@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { DEFAULT_PROVIDER_MODELS } from "../../llm/providerSelection";
 import {
-  DEFAULT_PROVIDER_MODELS,
   getStoredGeminiApiKey,
   getStoredLlmProvider,
   getStoredModel,
@@ -44,6 +44,7 @@ export default function AiProviderSettings({
   const [testing, setTesting] = useState(false);
   const [status, setStatus] = useState("");
   const [legacyGeminiKey, setLegacyGeminiKey] = useState(getStoredGeminiApiKey);
+  const modelRequestId = useRef(0);
 
   const refreshProviders = async () => {
     try {
@@ -60,12 +61,15 @@ export default function AiProviderSettings({
   };
 
   const refreshModels = async (id: LlmProviderChoice) => {
+    const requestId = ++modelRequestId.current;
     try {
       setBusy(true);
       const response = await fetch(`/api/llm/providers/${id}/models`);
       const data = await response.json();
+      if (requestId !== modelRequestId.current) return;
       if (!response.ok) {
         setModels([]);
+        setModelId("");
         if (data.error?.code === "AUTH_REQUIRED") {
           setStatus("Połącz konto lub podaj klucz API, aby wyświetlić modele.");
         } else {
@@ -92,9 +96,13 @@ export default function AiProviderSettings({
 
       setStatus(`Załadowano ${fetchedModels.length} modeli dla ${id}.`);
     } catch {
-      setStatus("Nie udało się pobrać listy modeli.");
+      if (requestId === modelRequestId.current) {
+        setModels([]);
+        setModelId("");
+        setStatus("Nie udało się pobrać listy modeli.");
+      }
     } finally {
-      setBusy(false);
+      if (requestId === modelRequestId.current) setBusy(false);
     }
   };
 
@@ -104,6 +112,7 @@ export default function AiProviderSettings({
 
   useEffect(() => {
     const saved = getStoredModel(providerId);
+    setModels([]);
     setModelId(saved);
     refreshModels(providerId);
   }, [providerId]);
