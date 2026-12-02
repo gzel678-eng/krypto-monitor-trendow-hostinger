@@ -1,4 +1,4 @@
-import type { PortfolioHistoryPoint } from "../types";
+import type { PortfolioHistoryPoint, AssetType } from "../types";
 
 export interface HistoricalTransaction {
   symbol: string;
@@ -7,7 +7,7 @@ export interface HistoricalTransaction {
   price: number;
   fee?: number;
   date: string;
-  assetType?: "crypto" | "gpw";
+  assetType?: AssetType;
   isDemo?: boolean;
 }
 
@@ -16,7 +16,7 @@ export interface DailyPrice { day: string; price: number }
 export function reconstructDailyHistory(
   transactions: HistoricalTransaction[],
   symbol: string,
-  assetType: "crypto" | "gpw",
+  assetType: AssetType,
   prices: DailyPrice[],
   through: string,
   isDemo = false,
@@ -62,7 +62,7 @@ export function reconstructDailyHistory(
 
 export function reconstructCashHistory(
   transactions: HistoricalTransaction[],
-  assetType: "crypto" | "gpw",
+  assetType: AssetType,
   through: string,
 ): PortfolioHistoryPoint[] {
   const relevant = transactions.filter((tx) => !!tx.isDemo && (tx.assetType || "crypto") === assetType).sort((a, b) => a.date.localeCompare(b.date));

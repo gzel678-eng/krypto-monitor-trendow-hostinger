@@ -1,7 +1,9 @@
 import React from "react";
-import { CryptoData } from "../types";
-import { TrendingUp, TrendingDown, Bell, Zap, RefreshCw, Plus } from "lucide-react";
+import { CryptoData, AssetType } from "../types";
+import { TrendingUp, TrendingDown, Bell, Zap, RefreshCw, Plus, BookOpen } from "lucide-react";
 import { AssetIcon } from "./AssetIcon";
+import { getAssetCurrencyFormat } from "../utils/assetFormat";
+import { IndexGuideModal } from "./IndexGuideModal";
 
 interface CryptoListProps {
   coins: CryptoData[];
@@ -10,8 +12,8 @@ interface CryptoListProps {
   onQuickAlert: (symbol: string, currentPrice: number) => void;
   onRefresh: () => void;
   isRefreshing: boolean;
-  activeAssetTab: "crypto" | "gpw";
-  setActiveAssetTab: (tab: "crypto" | "gpw") => void;
+  activeAssetTab: AssetType;
+  setActiveAssetTab: (tab: AssetType) => void;
   onQuickBuy?: (symbol: string, currentPrice: number) => void;
 }
 
@@ -27,7 +29,9 @@ export const CryptoList: React.FC<CryptoListProps> = ({
   onQuickBuy,
 }) => {
   const [gpwFilter, setGpwFilter] = React.useState<"all" | "wig20" | "mwig40" | "swig80" | "ncindex" | "index">("all");
+  const [euFilter, setEuFilter] = React.useState<"all" | "index" | "dax" | "mdax" | "ftse100" | "ftse250" | "etf">("all");
   const [searchQuery, setSearchQuery] = React.useState<string>("");
+  const [showIndexGuide, setShowIndexGuide] = React.useState<boolean>(false);
 
   // Safe helper to render custom SVG Sparklines
   const renderSparkline = (points: number[], isPositive: boolean) => {
@@ -61,15 +65,20 @@ export const CryptoList: React.FC<CryptoListProps> = ({
   };
 
   const isGpw = activeAssetTab === "gpw";
-  const currencyPref = isGpw ? "" : "$";
-  const currencySuff = isGpw ? " zł" : "";
-  const borderBg = isGpw ? "bg-emerald-500" : "bg-indigo-500";
-  const borderHoverSelected = isGpw ? "group-hover:text-emerald-300 hover:border-emerald-500 text-emerald-300" : "group-hover:text-indigo-300 hover:border-indigo-500 text-indigo-300";
-  const borderSelectedLeft = isGpw 
-    ? "bg-emerald-950/15 border-l-2 border-emerald-500 shadow-[inset_4px_0_12px_rgba(16,185,129,0.05)]" 
-    : "bg-indigo-950/15 border-l-2 border-indigo-500 shadow-[inset_4px_0_12px_rgba(99,102,241,0.05)]";
-  const hoverBtnColorAlert = isGpw ? "hover:bg-emerald-600 hover:border-emerald-500" : "hover:bg-indigo-600 hover:border-indigo-500";
-  const hoverBtnColorAnal = isGpw ? "hover:bg-emerald-600 hover:border-emerald-500" : "hover:bg-indigo-600 hover:border-indigo-500";
+  const isEu = activeAssetTab === "eu";
+  const isEquity = isGpw || isEu;
+  const borderBg = isGpw ? "bg-emerald-500" : isEu ? "bg-cyan-500" : "bg-indigo-500";
+  const borderSelectedLeft = isGpw
+    ? "bg-emerald-950/15 border-l-2 border-emerald-500 shadow-[inset_4px_0_12px_rgba(16,185,129,0.05)]"
+    : isEu
+      ? "bg-cyan-950/15 border-l-2 border-cyan-500 shadow-[inset_4px_0_12px_rgba(56,189,248,0.05)]"
+      : "bg-indigo-950/15 border-l-2 border-indigo-500 shadow-[inset_4px_0_12px_rgba(99,102,241,0.05)]";
+  const hoverBtnColorAlert = isGpw
+    ? "hover:bg-emerald-600 hover:border-emerald-500"
+    : isEu
+      ? "hover:bg-cyan-600 hover:border-cyan-500"
+      : "hover:bg-indigo-600 hover:border-indigo-500";
+  const hoverBtnColorAnal = hoverBtnColorAlert;
 
   const filteredCoins = coins.filter((coin) => {
     const matchesSearch = coin.symbol.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -93,6 +102,16 @@ export const CryptoList: React.FC<CryptoListProps> = ({
         return coin.indexCategory === "ncindex" || coin.symbol === "NCIndex";
       }
     }
+
+    if (isEu && euFilter !== "all") {
+      if (euFilter === "index") return coin.indexCategory === "index";
+      if (euFilter === "dax") return coin.indexCategory === "dax" || coin.symbol === "DAX";
+      if (euFilter === "mdax") return coin.indexCategory === "mdax" || coin.symbol === "MDAX";
+      if (euFilter === "ftse100") return coin.indexCategory === "ftse100" || coin.symbol === "FTSE100";
+      if (euFilter === "ftse250") return coin.indexCategory === "ftse250" || coin.symbol === "FTSE250";
+      if (euFilter === "etf") return coin.indexCategory === "etf";
+    }
+
     return true;
   });
 
@@ -119,20 +138,45 @@ export const CryptoList: React.FC<CryptoListProps> = ({
             >
               🇵🇱 GPW (Warszawa)
             </button>
+            <button
+              onClick={() => setActiveAssetTab("eu")}
+              className={`px-3 py-1.5 rounded-md transition font-medium cursor-pointer ${
+                activeAssetTab === "eu" ? "bg-slate-800 text-cyan-400 font-bold" : "text-slate-500 hover:text-slate-300"
+              }`}
+            >
+              🇪🇺 Europa (DAX / FTSE)
+            </button>
           </div>
           <h2 className="text-sm font-sans font-semibold text-slate-400">
-            {isGpw ? "Notowania GPW z opóźnieniem Yahoo Finance" : "Notowania w czasie rzeczywistym z Binance"}
+            {isGpw
+              ? "Notowania GPW z opóźnieniem Yahoo Finance"
+              : isEu
+                ? "Giełdy europejskie (Xetra / LSE) z Yahoo Finance"
+                : "Notowania w czasie rzeczywistym z Binance"}
           </h2>
         </div>
 
-        <button
-          onClick={onRefresh}
-          disabled={isRefreshing}
-          className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 rounded-lg text-xs transition duration-200 border border-slate-700 disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
-          Odśwież ceny
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {isEquity && (
+            <button
+              type="button"
+              onClick={() => setShowIndexGuide(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-cyan-950/40 hover:bg-cyan-900/50 active:scale-95 text-cyan-300 rounded-lg text-xs transition duration-200 border border-cyan-800/60 cursor-pointer"
+              title="Edukacyjny przewodnik po indeksach polskich i europejskich"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Opis indeksów (PL &amp; EU)</span>
+            </button>
+          )}
+          <button
+            onClick={onRefresh}
+            disabled={isRefreshing}
+            className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 rounded-lg text-xs transition duration-200 border border-slate-700 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+            Odśwież ceny
+          </button>
+        </div>
       </div>
 
       {/* Search & Index Filters Row */}
@@ -171,14 +215,38 @@ export const CryptoList: React.FC<CryptoListProps> = ({
             ))}
           </div>
         )}
+        {/* Index filter tabs (EU) */}
+        {isEu && (
+          <div className="flex flex-wrap gap-1 p-0.5 bg-slate-950 border border-slate-850 rounded-lg text-2xs font-mono w-full md:w-auto">
+            {([
+              { id: "all", label: "Wszystkie" },
+              { id: "index", label: "Indeksy" },
+              { id: "dax", label: "🇩🇪 DAX" },
+              { id: "mdax", label: "🇩🇪 MDAX" },
+              { id: "ftse100", label: "🇬🇧 FTSE 100" },
+              { id: "ftse250", label: "🇬🇧 FTSE 250" },
+              { id: "etf", label: "ETF" },
+            ] as const).map((filter) => (
+              <button
+                key={filter.id}
+                onClick={() => setEuFilter(filter.id)}
+                className={`px-2.5 py-1.5 rounded-md transition font-medium cursor-pointer ${
+                  euFilter === filter.id ? "bg-slate-800 text-cyan-400 font-bold" : "text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                {filter.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-800 text-xs font-mono text-slate-400 uppercase tracking-wider">
-              <th className="py-3 px-2">{isGpw ? "Instrument" : "Waluta"}</th>
-              <th className="py-3 px-2 text-right">Cena ({isGpw ? "PLN" : "USD"})</th>
+              <th className="py-3 px-2">{isEquity ? "Instrument" : "Waluta"}</th>
+              <th className="py-3 px-2 text-right">Cena ({isGpw ? "PLN" : isEu ? "EUR/GBP" : "USD"})</th>
               <th className="py-3 px-2 text-right">Zmień 24h</th>
               <th className="py-3 px-4 text-center">Trend (Sparkline)</th>
               <th className="py-3 px-2 text-right">Min/Max 24h</th>
@@ -189,6 +257,7 @@ export const CryptoList: React.FC<CryptoListProps> = ({
             {filteredCoins.map((coin) => {
               const isPositive = coin.change24h >= 0;
               const isSelected = selectedSymbol === coin.symbol;
+              const { prefix: currencyPref, suffix: currencySuff, code: currencyCode } = getAssetCurrencyFormat(coin, activeAssetTab);
 
               return (
                 <tr
@@ -201,6 +270,13 @@ export const CryptoList: React.FC<CryptoListProps> = ({
                       else if (symbolLower.includes("swig80")) setGpwFilter("swig80");
                       else if (symbolLower.includes("ncindex")) setGpwFilter("ncindex");
                       else if (symbolLower === "wig") setGpwFilter("all");
+                    } else if (isEu && coin.indexCategory === "index") {
+                      const symbolLower = coin.symbol.toLowerCase();
+                      if (symbolLower === "dax") setEuFilter("dax");
+                      else if (symbolLower === "mdax") setEuFilter("mdax");
+                      else if (symbolLower === "ftse100") setEuFilter("ftse100");
+                      else if (symbolLower === "ftse250") setEuFilter("ftse250");
+                      else setEuFilter("all");
                     }
                     onSelectCoin(coin);
                   }}
@@ -215,7 +291,7 @@ export const CryptoList: React.FC<CryptoListProps> = ({
                         name={coin.name}
                         isIndex={coin.indexCategory === "index"}
                         isSelected={isSelected}
-                        isGpw={isGpw}
+                        isGpw={isEquity}
                       />
                       <div>
                         <div className="font-sans font-medium text-slate-200 text-sm group-hover:text-cyan-400 transition-colors flex items-center gap-1.5">
@@ -230,7 +306,7 @@ export const CryptoList: React.FC<CryptoListProps> = ({
                           )}
                         </div>
                         <div className="text-xs text-slate-500 uppercase font-mono">
-                          {coin.symbol}/{isGpw ? "PLN" : "USDT"}
+                          {coin.symbol}/{isEquity ? currencyCode : "USDT"}
                         </div>
                       </div>
                     </div>
@@ -291,6 +367,12 @@ export const CryptoList: React.FC<CryptoListProps> = ({
           </tbody>
         </table>
       </div>
+
+      <IndexGuideModal
+        isOpen={showIndexGuide}
+        onClose={() => setShowIndexGuide(false)}
+        initialRegionFilter={isGpw ? "PL" : isEu ? "EU" : "ALL"}
+      />
     </div>
   );
 };

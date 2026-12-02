@@ -1,4 +1,4 @@
-export type AssetType = "crypto" | "gpw";
+export type AssetType = "crypto" | "gpw" | "eu";
 export type TransactionType = "BUY" | "SELL";
 export type TransactionEmotion = "CALM" | "FOMO" | "GREED" | "FEAR" | "PANIC";
 export type AlertCondition = "ABOVE" | "BELOW";
@@ -34,7 +34,7 @@ interface NormalizeOptions {
   currentHoldingAmount?: number;
 }
 
-const ASSET_TYPES = new Set<AssetType>(["crypto", "gpw"]);
+const ASSET_TYPES = new Set<AssetType>(["crypto", "gpw", "eu"]);
 const TRANSACTION_TYPES = new Set<TransactionType>(["BUY", "SELL"]);
 const EMOTIONS = new Set<TransactionEmotion>(["CALM", "FOMO", "GREED", "FEAR", "PANIC"]);
 const ALERT_CONDITIONS = new Set<AlertCondition>(["ABOVE", "BELOW"]);
@@ -88,9 +88,10 @@ export function normalizeTransactionInput(
   const fee = parseNonNegativeNumber(input.fee, "fee");
   if (fee.success === false) return fail(fee.error);
 
-  const assetType = input.assetType === "gpw" ? "gpw" : "crypto";
+  const assetType: AssetType =
+    input.assetType === "gpw" ? "gpw" : input.assetType === "eu" ? "eu" : "crypto";
   if (!ASSET_TYPES.has(assetType)) {
-    return fail("assetType must be crypto or gpw");
+    return fail("assetType must be crypto, gpw or eu");
   }
 
   if (type === "SELL" && options.currentHoldingAmount !== undefined && amount.value > options.currentHoldingAmount) {
@@ -137,7 +138,8 @@ export function normalizeAlertInput(input: Record<string, unknown>): ValidationR
     return fail("alertType must be PRICE, RSI or EMA");
   }
 
-  const assetType = input.assetType === "gpw" ? "gpw" : "crypto";
+  const assetType: AssetType =
+    input.assetType === "gpw" ? "gpw" : input.assetType === "eu" ? "eu" : "crypto";
   const normalized: NormalizedAlertInput = {
     symbol,
     targetPrice: targetPrice.value,

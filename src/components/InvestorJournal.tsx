@@ -1,12 +1,12 @@
 import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { Transaction } from "../types";
+import { Transaction, AssetType } from "../types";
 import { Brain, Smile, Activity, RefreshCw, AlertTriangle, AlertCircle, Quote } from "lucide-react";
 import { buildAiRequestHeaders } from "../utils/aiHeaders";
 
 interface InvestorJournalProps {
   transactions: Transaction[];
-  activeAssetTab: "crypto" | "gpw";
+  activeAssetTab: AssetType;
   isDemoMode: boolean;
 }
 

@@ -203,6 +203,7 @@ async function fetchYahooChartSnapshot(yahooSymbol: string): Promise<YahooChartS
     if (!result) return null;
 
     const meta = result.meta || {};
+    const scale = meta.currency === "GBp" || meta.currency === "GBX" ? 0.01 : 1;
     const quote = result.indicators?.quote?.[0] || {};
     const closes = (quote.close || []) as (number | null)[];
     const highs = (quote.high || []) as (number | null)[];
@@ -211,30 +212,33 @@ async function fetchYahooChartSnapshot(yahooSymbol: string): Promise<YahooChartS
 
     const sparklinePrices = closes
       .filter((val): val is number => val !== null && typeof val === "number")
-      .map((val) => parseFloat(val.toFixed(2)));
+      .map((val) => parseFloat((val * scale).toFixed(2)));
 
-    const price = meta.regularMarketPrice ?? sparklinePrices[sparklinePrices.length - 1];
+    const rawPrice = meta.regularMarketPrice;
+    const price = rawPrice !== undefined && rawPrice !== null
+      ? parseFloat((rawPrice * scale).toFixed(2))
+      : sparklinePrices[sparklinePrices.length - 1];
     if (price === undefined || price === null) return null;
 
+    const rawPrevClose = meta.chartPreviousClose ?? meta.previousClose;
     const previousClose =
-      meta.chartPreviousClose ??
-      meta.previousClose ??
-      sparklinePrices[sparklinePrices.length - 2] ??
-      price;
+      rawPrevClose !== undefined && rawPrevClose !== null
+        ? rawPrevClose * scale
+        : sparklinePrices[sparklinePrices.length - 2] ?? price;
     const change24h =
       previousClose && previousClose !== 0
         ? ((price - previousClose) / previousClose) * 100
         : 0;
 
-    const validHighs = highs.filter((val): val is number => val !== null && typeof val === "number");
-    const validLows = lows.filter((val): val is number => val !== null && typeof val === "number");
+    const validHighs = highs.filter((val): val is number => val !== null && typeof val === "number").map((v) => v * scale);
+    const validLows = lows.filter((val): val is number => val !== null && typeof val === "number").map((v) => v * scale);
     const validVolumes = volumes.filter((val): val is number => val !== null && typeof val === "number");
 
     return {
       price,
       change24h,
-      high24h: meta.regularMarketDayHigh ?? (validHighs.length ? Math.max(...validHighs) : price),
-      low24h: meta.regularMarketDayLow ?? (validLows.length ? Math.min(...validLows) : price),
+      high24h: meta.regularMarketDayHigh ? parseFloat((meta.regularMarketDayHigh * scale).toFixed(2)) : (validHighs.length ? Math.max(...validHighs) : price),
+      low24h: meta.regularMarketDayLow ? parseFloat((meta.regularMarketDayLow * scale).toFixed(2)) : (validLows.length ? Math.min(...validLows) : price),
       volume: meta.regularMarketVolume ?? validVolumes[validVolumes.length - 1] ?? 0,
       sparklinePrices,
     };
@@ -439,6 +443,140 @@ let gpwPriceCache: {
 } | null = null;
 const GPW_CACHE_TTL_MS = 10000; // 10 seconds
 
+// European indices & exchanges (Germany Xetra / DAX, UK LSE / FTSE)
+interface EuSymbolEntry {
+  symbol: string;
+  name: string;
+  short: string;
+  indexCategory: string;
+  exchange: "XETRA" | "LSE";
+  currency: "EUR" | "GBP";
+}
+
+const euSymbols: EuSymbolEntry[] = [
+  // INDEKSY EUROPEJSKIE
+  { symbol: "^GDAXI", name: "Indeks DAX 40 (Niemcy)", short: "DAX", indexCategory: "index", exchange: "XETRA", currency: "EUR" },
+  { symbol: "^MDAXI", name: "Indeks MDAX (Niemcy)", short: "MDAX", indexCategory: "index", exchange: "XETRA", currency: "EUR" },
+  { symbol: "^TECDAX", name: "Indeks TecDAX (Niemcy)", short: "TECDAX", indexCategory: "index", exchange: "XETRA", currency: "EUR" },
+  { symbol: "^FTSE", name: "Indeks FTSE 100 (UK)", short: "FTSE100", indexCategory: "index", exchange: "LSE", currency: "GBP" },
+  { symbol: "^FTMC", name: "Indeks FTSE 250 (UK)", short: "FTSE250", indexCategory: "index", exchange: "LSE", currency: "GBP" },
+  { symbol: "^STOXX50E", name: "Euro Stoxx 50", short: "EUROSTOXX50", indexCategory: "index", exchange: "XETRA", currency: "EUR" },
+
+  // NIEMCY — XETRA / DAX 40
+  { symbol: "SAP.DE", name: "SAP SE", short: "SAP.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "SIE.DE", name: "Siemens AG", short: "SIE.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "ALV.DE", name: "Allianz SE", short: "ALV.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "DTE.DE", name: "Deutsche Telekom", short: "DTE.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "RHM.DE", name: "Rheinmetall AG", short: "RHM.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "AIR.DE", name: "Airbus SE (Xetra)", short: "AIR.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "MUV2.DE", name: "Munich Re", short: "MUV2.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "DHL.DE", name: "DHL Group", short: "DHL.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "MBG.DE", name: "Mercedes-Benz Group", short: "MBG.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "BMW.DE", name: "BMW AG", short: "BMW.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "VOW3.DE", name: "Volkswagen AG (Pref)", short: "VOW3.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "P911.DE", name: "Porsche AG", short: "P911.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "ADS.DE", name: "Adidas AG", short: "ADS.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "IFX.DE", name: "Infineon Technologies", short: "IFX.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "BAS.DE", name: "BASF SE", short: "BAS.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "BAYN.DE", name: "Bayer AG", short: "BAYN.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "DBK.DE", name: "Deutsche Bank AG", short: "DBK.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "CBK.DE", name: "Commerzbank AG", short: "CBK.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "DB1.DE", name: "Deutsche Börse AG", short: "DB1.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "EOAN.DE", name: "E.ON SE", short: "EOAN.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "RWE.DE", name: "RWE AG", short: "RWE.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "ENR.DE", name: "Siemens Energy AG", short: "ENR.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "SHL.DE", name: "Siemens Healthineers", short: "SHL.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "MRK.DE", name: "Merck KGaA", short: "MRK.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "MTX.DE", name: "MTU Aero Engines", short: "MTX.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "HEI.DE", name: "Heidelberg Materials", short: "HEI.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "HEN3.DE", name: "Henkel AG (Pref)", short: "HEN3.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "BEI.DE", name: "Beiersdorf AG", short: "BEI.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "FRE.DE", name: "Fresenius SE", short: "FRE.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "ZAL.DE", name: "Zalando SE", short: "ZAL.DE", indexCategory: "dax", exchange: "XETRA", currency: "EUR" },
+
+  // NIEMCY — MDAX / TecDAX
+  { symbol: "LHA.DE", name: "Deutsche Lufthansa AG", short: "LHA.DE", indexCategory: "mdax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "AFX.DE", name: "Carl Zeiss Meditec", short: "AFX.DE", indexCategory: "mdax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "NEM.DE", name: "Nemetschek SE", short: "NEM.DE", indexCategory: "mdax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "HAG.DE", name: "Hensoldt AG", short: "HAG.DE", indexCategory: "mdax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "TKA.DE", name: "thyssenkrupp AG", short: "TKA.DE", indexCategory: "mdax", exchange: "XETRA", currency: "EUR" },
+  { symbol: "LEG.DE", name: "LEG Immobilien SE", short: "LEG.DE", indexCategory: "mdax", exchange: "XETRA", currency: "EUR" },
+
+  // WIELKA BRYTANIA — LSE / FTSE 100
+  { symbol: "SHEL.L", name: "Shell plc", short: "SHEL.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "AZN.L", name: "AstraZeneca plc", short: "AZN.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "HSBA.L", name: "HSBC Holdings", short: "HSBA.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "ULVR.L", name: "Unilever plc", short: "ULVR.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "BP.L", name: "BP plc", short: "BP.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "RR.L", name: "Rolls-Royce Holdings", short: "RR.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "GSK.L", name: "GSK plc", short: "GSK.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "BARC.L", name: "Barclays plc", short: "BARC.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "LLOY.L", name: "Lloyds Banking Group", short: "LLOY.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "NWG.L", name: "NatWest Group", short: "NWG.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "LSEG.L", name: "London Stock Exchange Group", short: "LSEG.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "RIO.L", name: "Rio Tinto plc", short: "RIO.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "GLEN.L", name: "Glencore plc", short: "GLEN.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "AAL.L", name: "Anglo American plc", short: "AAL.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "BA.L", name: "BAE Systems plc", short: "BA.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "DGE.L", name: "Diageo plc", short: "DGE.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "BATS.L", name: "British American Tobacco", short: "BATS.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "NG.L", name: "National Grid plc", short: "NG.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "REL.L", name: "RELX plc", short: "REL.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "EXPN.L", name: "Experian plc", short: "EXPN.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "PRU.L", name: "Prudential plc", short: "PRU.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "TSCO.L", name: "Tesco plc", short: "TSCO.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "SSE.L", name: "SSE plc", short: "SSE.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+  { symbol: "VOD.L", name: "Vodafone Group", short: "VOD.L", indexCategory: "ftse100", exchange: "LSE", currency: "GBP" },
+
+  // WIELKA BRYTANIA — FTSE 250
+  { symbol: "EZJ.L", name: "easyJet plc", short: "EZJ.L", indexCategory: "ftse250", exchange: "LSE", currency: "GBP" },
+  { symbol: "MKS.L", name: "Marks & Spencer Group", short: "MKS.L", indexCategory: "ftse250", exchange: "LSE", currency: "GBP" },
+  { symbol: "OCDO.L", name: "Ocado Group", short: "OCDO.L", indexCategory: "ftse250", exchange: "LSE", currency: "GBP" },
+  { symbol: "IGG.L", name: "IG Group Holdings", short: "IGG.L", indexCategory: "ftse250", exchange: "LSE", currency: "GBP" },
+  { symbol: "TW.L", name: "Taylor Wimpey plc", short: "TW.L", indexCategory: "ftse250", exchange: "LSE", currency: "GBP" },
+
+  // ETF-Y EUROPEJSKIE (XETRA & LSE)
+  { symbol: "EXS1.DE", name: "iShares Core DAX UCITS ETF", short: "EXS1.DE", indexCategory: "etf", exchange: "XETRA", currency: "EUR" },
+  { symbol: "EUNL.DE", name: "iShares Core MSCI World (Xetra)", short: "EUNL.DE", indexCategory: "etf", exchange: "XETRA", currency: "EUR" },
+  { symbol: "VUAA.DE", name: "Vanguard S&P 500 UCITS (Xetra)", short: "VUAA.DE", indexCategory: "etf", exchange: "XETRA", currency: "EUR" },
+  { symbol: "ISF.L", name: "iShares Core FTSE 100 UCITS", short: "ISF.L", indexCategory: "etf", exchange: "LSE", currency: "GBP" },
+  { symbol: "VUSA.L", name: "Vanguard S&P 500 UCITS (LSE)", short: "VUSA.L", indexCategory: "etf", exchange: "LSE", currency: "GBP" },
+];
+
+function getEuFallbackValues(short: string) {
+  const defaults: Record<string, { price: number; change24h: number }> = {
+    DAX: { price: 19450, change24h: 0.45 },
+    MDAX: { price: 26800, change24h: 0.3 },
+    FTSE100: { price: 8250, change24h: 0.25 },
+    FTSE250: { price: 20800, change24h: -0.15 },
+    EUROSTOXX50: { price: 4920, change24h: 0.35 },
+    "SAP.DE": { price: 224.5, change24h: 1.2 },
+    "SIE.DE": { price: 186.4, change24h: 0.7 },
+    "ALV.DE": { price: 295.0, change24h: 0.4 },
+    "DTE.DE": { price: 28.9, change24h: 0.6 },
+    "RHM.DE": { price: 612.0, change24h: 1.8 },
+    "SHEL.L": { price: 25.8, change24h: 0.3 },
+    "AZN.L": { price: 108.5, change24h: -0.4 },
+    "HSBA.L": { price: 7.45, change24h: 0.5 },
+    "RR.L": { price: 5.75, change24h: 1.4 },
+  };
+  const entry = defaults[short] || { price: 100, change24h: 0.2 };
+  return {
+    price: entry.price,
+    change24h: entry.change24h,
+    high24h: parseFloat((entry.price * 1.015).toFixed(2)),
+    low24h: parseFloat((entry.price * 0.985).toFixed(2)),
+    volume: Math.round(entry.price * 12000),
+  };
+}
+
+let euPriceCache: {
+  timestamp: number;
+  data: any[];
+  dataSimulated: boolean;
+} | null = null;
+const EU_CACHE_TTL_MS = 10000; // 10 seconds
+
 function getSparklineFromPrices(prices: (number | null)[], fallbackPrice: number, fallbackChangePercent: number) {
   const clean = prices.filter((p): p is number => p !== null && typeof p === 'number');
   if (clean.length < 5) {
@@ -630,11 +768,15 @@ function recordPortfolioSnapshots() {
   const prices = new Map<string, number>();
   const cryptoFeed = binancePriceCache && Date.now() - binancePriceCache.timestamp < 180000 ? binancePriceCache.data : [];
   const gpwFeed = gpwPriceCache && Date.now() - gpwPriceCache.timestamp < 180000 ? gpwPriceCache.data : [];
+  const euFeed = euPriceCache && Date.now() - euPriceCache.timestamp < 180000 ? euPriceCache.data : [];
   for (const asset of cryptoFeed) {
     if (!asset.isSimulated) prices.set(`crypto:${asset.symbol}`, asset.price);
   }
   for (const asset of gpwFeed) {
     if (!asset.isSimulated) prices.set(`gpw:${asset.symbol}`, asset.price);
+  }
+  for (const asset of euFeed) {
+    if (!asset.isSimulated) prices.set(`eu:${asset.symbol}`, asset.price);
   }
   const timestamp = new Date();
   savePortfolioHistory(prices, timestamp, false);
@@ -858,6 +1000,74 @@ async function pollGpwPrices() {
 // Start GPW Background streaming poll (every 90s)
 const gpwPollInterval = setInterval(pollGpwPrices, 90000);
 
+async function buildEuMarketSnapshot() {
+  const yahooSymbols = euSymbols.map((item) => toYahooGpwSymbol(item.symbol));
+  const snapshots = await fetchYahooChartSnapshotsBatch(yahooSymbols);
+
+  return euSymbols.map((item) => {
+    const yahooSymbol = toYahooGpwSymbol(item.symbol);
+    const snapshot = snapshots.get(yahooSymbol);
+
+    if (snapshot) {
+      return {
+        id: item.short.toLowerCase(),
+        name: item.name,
+        symbol: item.short,
+        price: snapshot.price,
+        change24h: snapshot.change24h,
+        high24h: snapshot.high24h,
+        low24h: snapshot.low24h,
+        volume: snapshot.volume,
+        sparkline: getSparklineFromPrices(snapshot.sparklinePrices, snapshot.price, snapshot.change24h),
+        assetType: "eu",
+        exchange: item.exchange,
+        currency: item.currency,
+        indexCategory: item.indexCategory,
+        isSimulated: false,
+      };
+    }
+
+    const fallback = getEuFallbackValues(item.short);
+    return {
+      id: item.short.toLowerCase(),
+      name: item.name,
+      symbol: item.short,
+      ...fallback,
+      sparkline: generateSparkline(fallback.price, fallback.change24h),
+      assetType: "eu",
+      exchange: item.exchange,
+      currency: item.currency,
+      indexCategory: item.indexCategory,
+      isSimulated: true,
+    };
+  });
+}
+
+async function pollEuPrices() {
+  try {
+    const results = await buildEuMarketSnapshot();
+    const { dataSimulated } = computeFeedSimulationStatus(results);
+    euPriceCache = {
+      timestamp: Date.now(),
+      data: results,
+      dataSimulated,
+    };
+
+    broadcast({
+      type: "eu_prices",
+      data: results,
+    });
+
+    const priceMap = buildVerifiedPriceMap(results);
+    const notifications = await evaluateAlerts(priceMap, "eu");
+    handleNewNotifications(notifications);
+  } catch (err: any) {
+    console.error("Failed background EU poll:", err.message);
+  }
+}
+
+const euPollInterval = setInterval(pollEuPrices, 90000);
+
 // Batch broadcast crypto prices to SSE clients every 60s
 const cryptoBroadcastInterval = setInterval(() => {
   if (binancePriceCache && binancePriceCache.data) {
@@ -892,8 +1102,9 @@ app.get("/api/prices/stream", (req, res) => {
   }));
 
   const initialGpw = gpwPriceCache ? gpwPriceCache.data : [];
+  const initialEu = euPriceCache ? euPriceCache.data : [];
 
-  res.write(`data: ${JSON.stringify({ type: "initial", crypto: initialCrypto, gpw: initialGpw })}\n\n`);
+  res.write(`data: ${JSON.stringify({ type: "initial", crypto: initialCrypto, gpw: initialGpw, eu: initialEu })}\n\n`);
 
   req.on("close", () => {
     sseClients.delete(res);
@@ -994,6 +1205,51 @@ app.get("/api/gpw/prices", async (req, res) => {
   }
 });
 
+// GET /api/eu/prices - Fetches live European exchanges (Germany Xetra/DAX, UK LSE/FTSE) from Yahoo Finance
+app.get("/api/eu/prices", async (_req, res) => {
+  if (euPriceCache && Date.now() - euPriceCache.timestamp < EU_CACHE_TTL_MS) {
+    const status = computeFeedSimulationStatus(euPriceCache.data);
+    return res.json({
+      success: true,
+      data: euPriceCache.data,
+      ...status,
+    });
+  }
+
+  try {
+    const results = await buildEuMarketSnapshot();
+    const { dataSimulated, simulatedCount, liveCount } = computeFeedSimulationStatus(results);
+    euPriceCache = {
+      timestamp: Date.now(),
+      data: results,
+      dataSimulated,
+    };
+
+    const priceMap = buildVerifiedPriceMap(results);
+    handleNewNotifications(await evaluateAlerts(priceMap, "eu"));
+
+    res.json({ success: true, data: results, dataSimulated, simulatedCount, liveCount });
+  } catch (error: any) {
+    console.error("Yahoo Finance EU fetch error, using fallbacks:", error.message);
+    const results = euSymbols.map((item) => {
+      const fallback = getEuFallbackValues(item.short);
+      return {
+        id: item.short.toLowerCase(),
+        name: item.name,
+        symbol: item.short,
+        ...fallback,
+        sparkline: generateSparkline(fallback.price, fallback.change24h),
+        assetType: "eu",
+        exchange: item.exchange,
+        currency: item.currency,
+        indexCategory: item.indexCategory,
+        isSimulated: true,
+      };
+    });
+    const status = computeFeedSimulationStatus(results);
+    res.json({ success: true, data: results, ...status });
+  }
+});
 
 // 2. POST /api/trends - Search interest grounding and global/local trends check via Gemini API
 app.post("/api/trends", async (req, res) => {
@@ -1058,11 +1314,18 @@ app.post("/api/tips", async (req, res) => {
   const { coinSymbol, currentPrice, change24h, portfolioCoins, interval, assetType } = req.body;
 
   const isGpw = assetType === "gpw";
-  const currencySym = isGpw ? "PLN" : "USD";
-  const currencySign = isGpw ? " zł" : "";
-  const currencyPrefix = isGpw ? "" : "$";
-  const assetClass = isGpw ? "akcji/indeksu GPW" : "kryptowaluty";
-  const sourceHint = isGpw ? "Uwzględnij polski rynek, sytuację gospodarczą w Polsce oraz informacje z serwisów takich jak bankier.pl, biznesradar.pl, itp." : "";
+  const isEu = assetType === "eu";
+  const isLse = isEu && typeof coinSymbol === "string" && coinSymbol.toUpperCase().endsWith(".L");
+  const isEuIndex = isEu && ["DAX", "MDAX", "FTSE100", "FTSE250", "EUROSTOXX50"].includes(String(coinSymbol || "").toUpperCase());
+  const currencySym = isGpw ? "PLN" : isEu ? (isLse ? "GBP" : "EUR") : "USD";
+  const currencySign = isGpw ? " zł" : isEu ? (isEuIndex ? " pkt" : isLse ? " £" : " €") : "";
+  const currencyPrefix = !isGpw && !isEu ? "$" : "";
+  const assetClass = isGpw ? "akcji/indeksu GPW" : isEu ? "akcji/indeksu giełdy europejskiej (Xetra/LSE)" : "kryptowaluty";
+  const sourceHint = isGpw
+    ? "Uwzględnij polski rynek, sytuację gospodarczą w Polsce oraz informacje z serwisów takich jak bankier.pl, biznesradar.pl, itp."
+    : isEu
+      ? "Uwzględnij rynek europejski (DAX/Xetra w Niemczech, FTSE/LSE w Wielkiej Brytanii), politykę EBC/BoE oraz dane spółek europejskich."
+      : "";
 
   const activeInterval = interval || "24H";
   const intervalMap: { [key: string]: string } = {
@@ -1100,13 +1363,13 @@ app.post("/api/tips", async (req, res) => {
 
     const priceNum = parseFloat(currentPrice) || 0;
     const changeNum = parseFloat(change24h) || 0;
-    const assetTypeResolved = isGpw ? "gpw" : "crypto";
+    const assetTypeResolved = isGpw ? "gpw" : isEu ? "eu" : "crypto";
 
     const series = await fetchHistoricalSeries(coinSymbol || "BTC", activeInterval, assetTypeResolved);
     const metrics = series ? computeTechnicalMetrics(series.prices, series.volumes) : null;
     const metricsText = metrics ? formatMetricsForPrompt(metrics, currencySym) : null;
 
-    const ragQuery = `${coinSymbol} ${isGpw ? "GPW giełda" : "kryptowaluta"} ${activeInterval}`;
+    const ragQuery = `${coinSymbol} ${isGpw ? "GPW giełda" : isEu ? "Europa DAX FTSE giełda" : "kryptowaluta"} ${activeInterval}`;
     const ragHits = await retrieveRelevantContext(ragQuery, 4);
     const ragContext = formatRagContext(ragHits);
 
@@ -1184,14 +1447,14 @@ app.post("/api/tips", async (req, res) => {
 
     const priceNum = parseFloat(currentPrice) || 1.0;
     const changeNum = parseFloat(change24h) || 0;
-    const assetTypeResolved = isGpw ? "gpw" : "crypto";
+    const assetTypeResolved = isGpw ? "gpw" : isEu ? "eu" : "crypto";
 
     const series = await fetchHistoricalSeries(coinSymbol || "BTC", activeInterval, assetTypeResolved);
     const metrics = series ? computeTechnicalMetrics(series.prices, series.volumes) : null;
     const structured = buildAlgorithmicStructuredTips(coinSymbol || "BTC", priceNum, changeNum, metrics);
     const ragHits = await retrieveRelevantContext(`${coinSymbol} ${activeInterval}`, 3);
 
-    const tipsMarkdown = `### ⚠️ Tryb awaryjny (${isGpw ? "GPW" : "Crypto"} AI Advisor)
+    const tipsMarkdown = `### ⚠️ Tryb awaryjny (${isGpw ? "GPW" : isEu ? "Europa" : "Crypto"} AI Advisor)
 
 ${isGeminiQuotaError(error)
   ? "Przekroczono limit zapytań Gemini API (429). Poniżej raport wyliczony lokalnie z danych historycznych."
@@ -1236,8 +1499,10 @@ app.post("/api/chat", async (req, res) => {
   const { coinSymbol, currentPrice, change24h, interval, assetType, metrics, tips } = context;
 
   const isGpw = assetType === "gpw";
-  const currencySym = isGpw ? "PLN" : "USD";
-  const assetClass = isGpw ? "akcji/indeksu GPW" : "kryptowaluty";
+  const isEu = assetType === "eu";
+  const isLse = isEu && typeof coinSymbol === "string" && coinSymbol.toUpperCase().endsWith(".L");
+  const currencySym = isGpw ? "PLN" : isEu ? (isLse ? "GBP" : "EUR") : "USD";
+  const assetClass = isGpw ? "akcji/indeksu GPW" : isEu ? "akcji/indeksu giełdy europejskiej" : "kryptowaluty";
 
   let metricsText = "Brak szczegółowych wskaźników";
   if (metrics) {
@@ -1361,6 +1626,46 @@ const DEFAULT_NEWS = [
     category: "Globalne",
     sentiment: "neutral",
     timestamp: new Date(Date.now() - 1000 * 60 * 400).toISOString()
+  },
+  {
+    id: "n7",
+    title: "DAX 40 pod presją wyników sektora motoryzacyjnego i oczekiwań wobec EBC",
+    summary: "Na giełdzie we Frankfurcie (Xetra) uwaga inwestorów skupia się na spółkach SAP, Siemens oraz Mercedes-Benz. Rynek wycenia kolejne sygnały Europejskiego Banku Centralnego w sprawie stóp procentowych w strefie euro.",
+    source: "Börse Frankfurt / Handelsblatt",
+    url: "https://www.boerse-frankfurt.de",
+    category: "Europa",
+    sentiment: "neutral",
+    timestamp: new Date(Date.now() - 1000 * 60 * 50).toISOString()
+  },
+  {
+    id: "n8",
+    title: "Rheinmetall i spółki przemysłowe wspierają niemiecki indeks DAX",
+    summary: "Wzrost zamówień w sektorze obronnym i automatyce przemysłowej poprawia sentyment wokół niemieckich blue chipów. Analitycy zwracają uwagę na wysoką dynamikę portfela zamówień w Xetra.",
+    source: "Reuters Deutschland",
+    url: "https://www.reuters.com/markets/europe/",
+    category: "Europa",
+    sentiment: "bullish",
+    timestamp: new Date(Date.now() - 1000 * 60 * 110).toISOString()
+  },
+  {
+    id: "n9",
+    title: "FTSE 100 w Londynie wspierany przez spółki surowcowe, Shell i AstraZeneca",
+    summary: "Indeks London Stock Exchange korzysta z silnych notowań sektora energetycznego i farmaceutycznego. Słabszy funt (GBP) dodatkowo poprawia konkurencyjność brytyjskich eksporterów.",
+    source: "London Stock Exchange / FT",
+    url: "https://www.londonstockexchange.com",
+    category: "Europa",
+    sentiment: "bullish",
+    timestamp: new Date(Date.now() - 1000 * 60 * 145).toISOString()
+  },
+  {
+    id: "n10",
+    title: "Bank of England i rynek brytyjski: uwaga na banki i indeks FTSE 250",
+    summary: "Inwestorzy na LSE analizują perspektywy inflacji usługowej w Wielkiej Brytanii oraz jej wpływ na wyceny HSBC, Barclays, Lloyds oraz krajowych spółek z indeksu FTSE 250.",
+    source: "Financial Times",
+    url: "https://www.ft.com/markets",
+    category: "Europa",
+    sentiment: "neutral",
+    timestamp: new Date(Date.now() - 1000 * 60 * 210).toISOString()
   }
 ];
 
@@ -1394,7 +1699,7 @@ app.post("/api/news", async (req, res) => {
       return res.status(503).json({ success: false, error: { code: "NO_CURRENT_SOURCES", message: "Brak aktualnych źródeł dla wybranego modelu." } });
     }
     const prompt = `Zwróć najnowsze, realne wiadomości rynkowe i kryptowalutowe dla zapytania: "${query}". 
-Korzystaj tylko ze źródeł pobranych przez aplikację lub z wyników wyszukiwania Google. Jeśli źródeł jest za mało, zwróć krótszą tablicę albo []. Nie wymyślaj tytułów ani linków. Jeśli zapytanie lub kategoria dotyczy polskiej giełdy (Giełda), skup się na wiadomościach z GPW i polskiej gospodarki.
+Korzystaj tylko ze źródeł pobranych przez aplikację lub z wyników wyszukiwania Google. Jeśli źródeł jest za mało, zwróć krótszą tablicę albo []. Nie wymyślaj tytułów ani linków. Jeśli zapytanie lub kategoria dotyczy polskiej giełdy (Giełda), skup się na wiadomościach z GPW i polskiej gospodarki. Jeśli dotyczy rynków europejskich (Europa), skup się na giełdzie niemieckiej (DAX, MDAX, Xetra) oraz brytyjskiej (FTSE 100, FTSE 250, LSE), decyzjach EBC i Bank of England.
 ŹRÓDŁA POBRANE PRZEZ APLIKACJĘ:\n${sourceText || "brak"}
 Odpowiedź musi być poprawną tabelą danych sformatowaną jako tablica obiektów JSON. Nie pisz żadnych wstępów ani komentarzy, zwróć wyłącznie czysty kod JSON zgodny z poniższym schematem TypeScript:
 \`\`\`json
@@ -1403,9 +1708,9 @@ Odpowiedź musi być poprawną tabelą danych sformatowaną jako tablica obiekt�
     "id": "wygenerowane-unikalne-id-np-1",
     "title": "Tytuł artykułu po polsku",
     "summary": "Zwięzłe streszczenie po polsku mające 2-3 zdania",
-    "source": "Nazwa źródła prasowego (np. Bankier, Coindesk, Parkiet, Strefa Inwestorów, Biznesradar)",
+    "source": "Nazwa źródła prasowego (np. Bankier, Coindesk, Parkiet, Handelsblatt, Financial Times, Reuters)",
     "url": "Rzeczywisty link URL z uziemienia",
-    "category": "Krypto" | "Giełda" | "Globalne",
+    "category": "Krypto" | "Giełda" | "Europa" | "Globalne",
     "sentiment": "bullish" | "bearish" | "neutral",
     "timestamp": "ISO timestamp wydarzenia"
   }
@@ -1689,10 +1994,16 @@ app.post("/api/expert-consensus", async (req, res) => {
   };
 
   try {
-    const assetDesc = assetType === "gpw" ? `akcji/indeksu GPW: ${symbol} (notowanego na Giełdzie Papierów Wartościowych w Warszawie)` : `aktywa kryptowalutowego: ${symbol}`;
+    const assetDesc = assetType === "gpw"
+      ? `akcji/indeksu GPW: ${symbol} (notowanego na Giełdzie Papierów Wartościowych w Warszawie)`
+      : assetType === "eu"
+        ? `akcji/indeksu europejskiego: ${symbol} (notowanego na giełdzie europejskiej Xetra / LSE)`
+        : `aktywa kryptowalutowego: ${symbol}`;
     const sourceHint = assetType === "gpw"
       ? `szukaj informacji na polskich portalach finansowych takich jak bankier.pl, biznesradar.pl, parkiet.com, money.pl oraz w analizach rynkowych xtb.com (szczególnie xtb.com/pl/analizy-rynkowe).`
-      : `szukaj informacji na portalach finansowych, analizach rynkowych xtb.com (np. xtb.com/pl/news lub xtb.com/pl/analizy-rynkowe), coindesk.com, cointelegraph.com.`;
+      : assetType === "eu"
+        ? `szukaj informacji na portalach finansowych (Reuters, Bloomberg, Financial Times, Handelsblatt, boerse-frankfurt.de, londonstockexchange.com, xtb.com).`
+        : `szukaj informacji na portalach finansowych, analizach rynkowych xtb.com (np. xtb.com/pl/news lub xtb.com/pl/analizy-rynkowe), coindesk.com, cointelegraph.com.`;
 
     const prompt = `Zapytaj wyszukiwarkę Google i przeanalizuj najświeższy (z ostatnich 48 godzin) konsensus giełdowy, opinie ekspertów inwestycyjnych oraz rynkowy sentyment dla ${assetDesc}. ${sourceHint}
 Zwróć raport w postaci kodu JSON zgodnie ze schematem z instrukcji systemowej. Uwzględnij aktualne dane i nastroje w internecie.`;
@@ -1749,10 +2060,10 @@ Zwróć raport w postaci kodu JSON zgodnie ze schematem z instrukcji systemowej.
 
 // calculateBacktestEMA imported from shared utility
 
-async function fetchBacktestHistoricalData(symbol: string, interval: string, assetType: "crypto" | "gpw"): Promise<{ prices: number[], labels: string[] } | null> {
+async function fetchBacktestHistoricalData(symbol: string, interval: string, assetType: "crypto" | "gpw" | "eu"): Promise<{ prices: number[], labels: string[] } | null> {
   const activeInterval = interval || "24H";
   
-  if (assetType === "gpw") {
+  if (assetType === "gpw" || assetType === "eu") {
     const yahooSymbol = toYahooGpwSymbol(symbol);
     let yahooInterval = "1d";
     let yahooRange = "1y";
@@ -2050,7 +2361,7 @@ app.get("/api/historical", async (req, res) => {
 
   const activeInterval = (interval as string) || "24H";
 
-  if (assetType === "gpw") {
+  if (assetType === "gpw" || assetType === "eu") {
     const yahooSymbol = toYahooGpwSymbol(symbol.toString());
 
     let yahooInterval = "1h";
@@ -2317,6 +2628,7 @@ const setupVite = async () => {
     console.log(`[SERVER] Received ${signal}, shutting down gracefully...`);
     clearInterval(snapshotInterval);
     clearInterval(gpwPollInterval);
+    clearInterval(euPollInterval);
     clearInterval(cryptoBroadcastInterval);
     if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
     if (wsHeartbeatInterval) clearInterval(wsHeartbeatInterval);

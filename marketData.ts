@@ -16,6 +16,27 @@ const GPW_YAHOO_SYMBOL_MAP: Record<string, string> = {
   NCIndex: "NCINDEX.WA",
 };
 
+const EU_YAHOO_SYMBOL_MAP: Record<string, string> = {
+  "^GDAXI": "^GDAXI",
+  "^MDAXI": "^MDAXI",
+  "^TECDAX": "^TECDAX",
+  "^FTSE": "^FTSE",
+  "^FTMC": "^FTMC",
+  "^STOXX50E": "^STOXX50E",
+  "^FCHI": "^FCHI",
+  DAX: "^GDAXI",
+  DAX40: "^GDAXI",
+  MDAX: "^MDAXI",
+  TECDAX: "^TECDAX",
+  FTSE: "^FTSE",
+  FTSE100: "^FTSE",
+  FTSE250: "^FTMC",
+  EUROSTOXX50: "^STOXX50E",
+  CAC40: "^FCHI",
+};
+
+const YAHOO_EXCHANGE_SUFFIX_RE = /\.(WA|DE|L|PA|AS|MI|SW|MC|F|BE)$/i;
+
 export interface HistoricalSeries {
   prices: number[];
   volumes: number[];
@@ -56,18 +77,23 @@ export function buildVerifiedPriceMap(
 }
 
 export function toYahooGpwSymbol(symbol: string): string {
-  const direct = GPW_YAHOO_SYMBOL_MAP[symbol];
+  const direct = GPW_YAHOO_SYMBOL_MAP[symbol] || EU_YAHOO_SYMBOL_MAP[symbol] || EU_YAHOO_SYMBOL_MAP[symbol.toUpperCase()];
   if (direct) return direct;
-  if (symbol.endsWith(".WA")) return symbol.toUpperCase().replace(/\.wa$/i, ".WA");
+  if (YAHOO_EXCHANGE_SUFFIX_RE.test(symbol)) {
+    return symbol.replace(YAHOO_EXCHANGE_SUFFIX_RE, (m) => m.toUpperCase());
+  }
   if (symbol.startsWith("^")) {
-    const base = symbol.slice(1).toUpperCase();
-    return base.endsWith(".WA") ? base : `${base}.WA`;
+    return symbol.toUpperCase();
   }
   return `${symbol.toUpperCase()}.WA`;
 }
 
-function getHistoricalParams(interval: string, assetType: "crypto" | "gpw") {
-  if (assetType === "gpw") {
+export function toYahooEquitySymbol(symbol: string): string {
+  return toYahooGpwSymbol(symbol);
+}
+
+function getHistoricalParams(interval: string, assetType: "crypto" | "gpw" | "eu") {
+  if (assetType === "gpw" || assetType === "eu") {
     let yahooInterval = "1h";
     let yahooRange = "1d";
     switch (interval) {
@@ -147,6 +173,8 @@ function getHistoricalParams(interval: string, assetType: "crypto" | "gpw") {
 }
 
 function parseYahooChartResult(result: any): YahooOhlcvSeries {
+  const currency = result?.meta?.currency;
+  const scale = currency === "GBp" || currency === "GBX" ? 0.01 : 1;
   const rawClose = result?.indicators?.quote?.[0]?.close || [];
   const rawVolume = result?.indicators?.quote?.[0]?.volume || [];
   const rawTimestamps = result?.timestamp || [];
@@ -163,13 +191,13 @@ function parseYahooChartResult(result: any): YahooOhlcvSeries {
 
   rawClose.forEach((val: unknown, idx: number) => {
     if (val !== null && typeof val === "number" && Number.isFinite(val) && rawTimestamps[idx]) {
-      const closeVal = parseFloat(val.toFixed(2));
+      const closeVal = parseFloat((val * scale).toFixed(2));
       prices.push(closeVal);
       volumes.push(typeof rawVolume[idx] === "number" && Number.isFinite(rawVolume[idx]) ? rawVolume[idx] : 0);
       timestamps.push(rawTimestamps[idx]);
-      opens.push(typeof rawOpen[idx] === "number" && Number.isFinite(rawOpen[idx]) ? parseFloat(rawOpen[idx].toFixed(2)) : closeVal);
-      highs.push(typeof rawHigh[idx] === "number" && Number.isFinite(rawHigh[idx]) ? parseFloat(rawHigh[idx].toFixed(2)) : closeVal);
-      lows.push(typeof rawLow[idx] === "number" && Number.isFinite(rawLow[idx]) ? parseFloat(rawLow[idx].toFixed(2)) : closeVal);
+      opens.push(typeof rawOpen[idx] === "number" && Number.isFinite(rawOpen[idx]) ? parseFloat((rawOpen[idx] * scale).toFixed(2)) : closeVal);
+      highs.push(typeof rawHigh[idx] === "number" && Number.isFinite(rawHigh[idx]) ? parseFloat((rawHigh[idx] * scale).toFixed(2)) : closeVal);
+      lows.push(typeof rawLow[idx] === "number" && Number.isFinite(rawLow[idx]) ? parseFloat((rawLow[idx] * scale).toFixed(2)) : closeVal);
     }
   });
 
@@ -319,10 +347,10 @@ async function fetchCryptoHistorical(symbol: string, interval: string): Promise<
 export async function fetchHistoricalSeries(
   symbol: string,
   interval: string,
-  assetType: "crypto" | "gpw" = "crypto"
+  assetType: "crypto" | "gpw" | "eu" = "crypto"
 ): Promise<HistoricalSeries | null> {
   try {
-    if (assetType === "gpw") {
+    if (assetType === "gpw" || assetType === "eu") {
       return await fetchGpwHistorical(symbol, interval);
     }
     return await fetchCryptoHistorical(symbol, interval);

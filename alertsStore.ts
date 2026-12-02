@@ -13,7 +13,7 @@ export interface PriceAlert {
   isActive: boolean;
   createdAt: string;
   triggeredAt?: string;
-  assetType?: "crypto" | "gpw";
+  assetType?: "crypto" | "gpw" | "eu";
 
   // Advanced indicator alert fields
   alertType?: "PRICE" | "RSI" | "EMA";
@@ -38,7 +38,7 @@ export interface Transaction {
   price: number;
   fee: number;
   date: string;
-  assetType?: "crypto" | "gpw";
+  assetType?: "crypto" | "gpw" | "eu";
   isDemo?: boolean;
   notes?: string;
   emotion?: "CALM" | "FOMO" | "GREED" | "FEAR" | "PANIC";
@@ -48,7 +48,7 @@ export interface PortfolioCoin {
   symbol: string;
   amount: number;
   averageBuyPrice: number;
-  assetType?: "crypto" | "gpw";
+  assetType?: "crypto" | "gpw" | "eu";
 }
 
 export interface ScrapedArticle {
@@ -72,7 +72,7 @@ interface CacheEntry {
 const historicalCache = new Map<string, CacheEntry>();
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes cache TTL
 
-async function getCachedPrices(symbol: string, interval: string, assetType: "crypto" | "gpw"): Promise<number[]> {
+async function getCachedPrices(symbol: string, interval: string, assetType: "crypto" | "gpw" | "eu"): Promise<number[]> {
   const key = `${symbol.toUpperCase()}_${interval}_${assetType}`;
   const now = Date.now();
   const cached = historicalCache.get(key);
@@ -204,6 +204,10 @@ sqlDb.exec(`
   CREATE INDEX IF NOT EXISTS idx_portfolio_history_ts ON portfolio_history(timestamp);
   CREATE INDEX IF NOT EXISTS idx_portfolio_history_modes_ts ON portfolio_history_modes(isDemo, timestamp);
 `);
+
+if (!sqlDb.prepare("PRAGMA table_info(portfolio_history_modes)").all().some((column: any) => column.name === "source")) {
+  sqlDb.exec("ALTER TABLE portfolio_history_modes ADD COLUMN source TEXT");
+}
 
 sqlDb.exec(`
   INSERT OR IGNORE INTO portfolio_history_modes (timestamp, assetType, symbol, amount, price, portfolioSize, isDemo)
@@ -407,7 +411,7 @@ export function addNotification(
 
 export async function evaluateAlerts(
   latestPrices: Map<string, number>,
-  assetType: "crypto" | "gpw"
+  assetType: "crypto" | "gpw" | "eu"
 ): Promise<NotificationLog[]> {
   const activeAlerts = sqlDb.prepare("SELECT * FROM alerts WHERE isActive = 1 AND assetType = ?").all(assetType) as any[];
   const newNotifications: NotificationLog[] = [];
@@ -460,8 +464,8 @@ export async function evaluateAlerts(
 
     if (isTriggered) {
       const triggerTime = new Date().toISOString();
-      const curSign = assetType === "gpw" ? " zł" : "";
-      const curPref = assetType === "gpw" ? "" : "$";
+      const curSign = assetType === "gpw" ? " zł" : assetType === "eu" ? (alert.symbol.endsWith(".L") ? " £" : alert.symbol.startsWith("^") ? " pkt" : " €") : "";
+      const curPref = assetType === "crypto" ? "$" : "";
       
       let alertMsg = "";
       let alertTitle = "";
@@ -576,7 +580,7 @@ export function deleteTransaction(id: string): boolean {
   return result.changes > 0;
 }
 
-function getHoldingAmount(symbol: string, isDemo: boolean, assetType: "crypto" | "gpw"): number {
+function getHoldingAmount(symbol: string, isDemo: boolean, assetType: "crypto" | "gpw" | "eu"): number {
   const rows = sqlDb.prepare(`
     SELECT type, amount
     FROM transactions
@@ -591,7 +595,7 @@ function getHoldingAmount(symbol: string, isDemo: boolean, assetType: "crypto" |
   }, 0);
 }
 
-export function clearTransactionsForSymbol(symbol: string, isDemo: boolean, assetType: "crypto" | "gpw"): boolean {
+export function clearTransactionsForSymbol(symbol: string, isDemo: boolean, assetType: "crypto" | "gpw" | "eu"): boolean {
   const result = sqlDb.prepare(`
     DELETE FROM transactions 
     WHERE UPPER(symbol) = ? AND isDemo = ? AND assetType = ?
@@ -600,7 +604,7 @@ export function clearTransactionsForSymbol(symbol: string, isDemo: boolean, asse
 }
 
 export function getPortfolio(isDemo = false): PortfolioCoin[] {
-  const holdings = new Map<string, { symbol: string; amount: number; totalCost: number; assetType: "crypto" | "gpw" }>();
+  const holdings = new Map<string, { symbol: string; amount: number; totalCost: number; assetType: "crypto" | "gpw" | "eu" }>();
 
   // Przetwarzanie chronologiczne
   const rows = sqlDb.prepare("SELECT * FROM transactions WHERE isDemo = ? ORDER BY date ASC").all(isDemo ? 1 : 0) as any[];
@@ -642,11 +646,12 @@ export function getPortfolio(isDemo = false): PortfolioCoin[] {
 
 export interface PortfolioHistoryPoint {
   timestamp: string;
-  assetType: "crypto" | "gpw";
+  assetType: "crypto" | "gpw" | "eu";
   symbol: string;
   amount: number;
   price: number;
   portfolioSize: number;
+  source?: "live" | "reconstructed" | null;
 }
 
 export function startPortfolioTracking(isDemo = false): string {
@@ -663,14 +668,14 @@ export function savePortfolioHistory(prices: Map<string, number>, timestamp = ne
   if (!isPortfolioTrackingActive(isDemo)) return;
   const recordedAt = timestamp.toISOString();
   const insert = sqlDb.prepare(`
-    INSERT INTO portfolio_history_modes (timestamp, assetType, symbol, amount, price, portfolioSize, isDemo)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO portfolio_history_modes (timestamp, assetType, symbol, amount, price, portfolioSize, isDemo, source)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'live')
     ON CONFLICT(isDemo, timestamp, assetType, symbol)
-    DO UPDATE SET amount = excluded.amount, price = excluded.price, portfolioSize = excluded.portfolioSize
+    DO UPDATE SET amount = excluded.amount, price = excluded.price, portfolioSize = excluded.portfolioSize, source = excluded.source
   `);
   sqlDb.transaction(() => {
     const holdings = getPortfolio(isDemo);
-    for (const assetType of ["crypto", "gpw"] as const) {
+    for (const assetType of ["crypto", "gpw", "eu"] as const) {
       const group = holdings.filter((holding) => (holding.assetType || "crypto") === assetType);
       if (isDemo) {
         const cash = getTransactions().filter((tx) => tx.isDemo && (tx.assetType || "crypto") === assetType).reduce((balance, tx) =>
@@ -696,18 +701,18 @@ export function getPortfolioHistory(isDemo = false): { startedAt: string | null;
   const mode = isDemo ? 1 : 0;
   const tracking = sqlDb.prepare("SELECT startedAt FROM portfolio_tracking_modes WHERE isDemo = ?").get(mode) as { startedAt: string } | undefined;
   const firstTransaction = sqlDb.prepare("SELECT MIN(date) AS date FROM transactions WHERE isDemo = ?").get(mode) as { date: string | null };
-  const points = sqlDb.prepare("SELECT timestamp, assetType, symbol, amount, price, portfolioSize FROM portfolio_history_modes WHERE isDemo = ? ORDER BY timestamp ASC").all(mode) as PortfolioHistoryPoint[];
+  const points = sqlDb.prepare("SELECT timestamp, assetType, symbol, amount, price, portfolioSize, source FROM portfolio_history_modes WHERE isDemo = ? ORDER BY timestamp ASC").all(mode) as PortfolioHistoryPoint[];
   return { startedAt: tracking?.startedAt || null, firstTransactionAt: firstTransaction.date, points };
 }
 
-export function isPortfolioHistoryBackfilled(assetType: "crypto" | "gpw", symbol: string, isDemo = false): boolean {
+export function isPortfolioHistoryBackfilled(assetType: "crypto" | "gpw" | "eu", symbol: string, isDemo = false): boolean {
   return !!sqlDb.prepare("SELECT 1 FROM portfolio_history_backfill_modes WHERE isDemo = ? AND assetType = ? AND symbol = ?").get(isDemo ? 1 : 0, assetType, symbol);
 }
 
-export function saveBackfilledPortfolioHistory(assetType: "crypto" | "gpw", symbol: string, points: PortfolioHistoryPoint[], isDemo = false): void {
+export function saveBackfilledPortfolioHistory(assetType: "crypto" | "gpw" | "eu", symbol: string, points: PortfolioHistoryPoint[], isDemo = false): void {
   const insert = sqlDb.prepare(`
-    INSERT OR IGNORE INTO portfolio_history_modes (timestamp, assetType, symbol, amount, price, portfolioSize, isDemo)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO portfolio_history_modes (timestamp, assetType, symbol, amount, price, portfolioSize, isDemo, source)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'reconstructed')
   `);
   sqlDb.transaction(() => {
     for (const point of points) insert.run(point.timestamp, point.assetType, point.symbol, point.amount, point.price, point.portfolioSize, isDemo ? 1 : 0);

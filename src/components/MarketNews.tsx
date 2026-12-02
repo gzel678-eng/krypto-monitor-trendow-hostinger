@@ -11,7 +11,7 @@ function MarketNewsComponent({ onAddNotification }: MarketNewsProps) {
   const [news, setNews] = useState<MarketNewsItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [activeCategory, setActiveCategory] = useState<"all" | "krypto" | "giełda" | "globalne">("all");
+  const [activeCategory, setActiveCategory] = useState<"all" | "krypto" | "giełda" | "europa" | "globalne">("all");
   const [selectedArticle, setSelectedArticle] = useState<MarketNewsItem | null>(null);
   const [aiSummary, setAiSummary] = useState<string>("");
   const [summaryLoading, setSummaryLoading] = useState(false);
@@ -55,7 +55,7 @@ function MarketNewsComponent({ onAddNotification }: MarketNewsProps) {
     fetchNews(searchQuery);
   };
 
-  const handleQuickSearch = (term: string, cat: "all" | "krypto" | "giełda" | "globalne") => {
+  const handleQuickSearch = (term: string, cat: "all" | "krypto" | "giełda" | "europa" | "globalne") => {
     setSearchQuery(term);
     setActiveCategory(cat);
     // Directly fetch with those parameters
@@ -128,7 +128,7 @@ Odpowiedz w 3 zwięzłych, technicznych punktach (np. wpływ na wycenę bezpośr
             Wiadomości Rynkowe & Krypto (Live Ticker Stream)
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Aktualne analizy, wiadomości z Warszawskiej Giełdy Papierów Wartościowych (GPW) oraz rynku krypto
+            Aktualne analizy, wiadomości z GPW, rynków europejskich (Niemcy DAX / UK FTSE) oraz krypto
           </p>
         </div>
 
@@ -146,6 +146,7 @@ Odpowiedz w 3 zwięzłych, technicznych punktach (np. wpływ na wycenę bezpośr
             { id: "all", label: "Wszystkie Wiadomości", icon: Globe },
             { id: "krypto", label: "Kryptowaluty", icon: Coins },
             { id: "giełda", label: "Giełda GPW", icon: TrendingUp },
+            { id: "europa", label: "Europa (DE / UK)", icon: Globe },
             { id: "globalne", label: "Rynki Globalne", icon: Newspaper },
           ].map((cat) => {
             const IconComp = cat.icon;
@@ -187,7 +188,7 @@ Odpowiedz w 3 zwięzłych, technicznych punktach (np. wpływ na wycenę bezpośr
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Szukaj gorących tematów giełdowych lub krypto (np. GPW WIG20, regulacje krypto)..."
+            placeholder="Szukaj gorących tematów (np. WIG20, DAX 40, FTSE 100, EBC, BoE, krypto)..."
             className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 focus:outline-none rounded-xl py-2 pl-10 pr-4 text-xs font-sans text-slate-100 transition"
           />
         </div>
@@ -221,6 +222,18 @@ Odpowiedz w 3 zwięzłych, technicznych punktach (np. wpływ na wycenę bezpośr
           className="px-2 py-0.5 bg-slate-950 hover:bg-slate-850 border border-slate-800 rounded hover:text-cyan-400 transition"
         >
           #FED_Stopy
+        </button>
+        <button
+          onClick={() => handleQuickSearch("DAX 40 Niemcy Xetra", "europa")}
+          className="px-2 py-0.5 bg-slate-950 hover:bg-slate-850 border border-slate-800 rounded hover:text-cyan-400 transition"
+        >
+          #DAX40_Niemcy
+        </button>
+        <button
+          onClick={() => handleQuickSearch("FTSE 100 Londyn LSE Bank of England", "europa")}
+          className="px-2 py-0.5 bg-slate-950 hover:bg-slate-850 border border-slate-800 rounded hover:text-cyan-400 transition"
+        >
+          #FTSE100_UK
         </button>
         <button
           onClick={() => handleQuickSearch("analiza ETH", "krypto")}
@@ -369,7 +382,7 @@ Odpowiedz w 3 zwięzłych, technicznych punktach (np. wpływ na wycenę bezpośr
                 </div>
 
                 {summaryLoading ? (
-                  <div className="flex flex-col items-center justify-center py-10 gap-2 text-[11px] font-mono text-slate-400 bg-[#0F172A]/40 border border-slate-900 rounded-lg">
+                  <div className="flex flex-col items-center justify-center py-10 gap-2 text-[11px] font-mono text-slate-400 bg-app-bg/40 border border-slate-900 rounded-lg">
                     <RefreshCw className="w-5 h-5 animate-spin text-cyan-400" />
                     <span>Gemini generuje punkty decyzyjne...</span>
                   </div>

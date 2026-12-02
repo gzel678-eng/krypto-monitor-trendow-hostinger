@@ -1,4 +1,6 @@
 import express from "express";
+import { fetchDailyPrices } from "../portfolioHistoryBackfill";
+import { benchmarks } from "../src/utils/portfolioAnalytics";
 import {
   getAlerts,
   addAlert,
@@ -132,7 +134,7 @@ export function createPortfolioAlertsRouter(deps: PortfolioAlertsRouterDeps) {
   });
 
   router.post("/api/transactions", localMutation, (req, res) => {
-    const assetType = req.body?.assetType === "gpw" ? "gpw" : "crypto";
+    const assetType = req.body?.assetType === "gpw" ? "gpw" : req.body?.assetType === "eu" ? "eu" : "crypto";
     const isDemo = !!req.body?.isDemo;
     const symbol = typeof req.body?.symbol === "string" ? req.body.symbol.trim().toUpperCase() : "";
     const currentHoldingAmount = req.body?.type === "SELL"
@@ -162,7 +164,7 @@ export function createPortfolioAlertsRouter(deps: PortfolioAlertsRouterDeps) {
   router.delete("/api/transactions/clear/:symbol", localMutation, (req, res) => {
     const symbol = req.params.symbol;
     const isDemo = req.query.isDemo === "true";
-    const assetType = (req.query.assetType as "crypto" | "gpw") || "crypto";
+    const assetType = (req.query.assetType as "crypto" | "gpw" | "eu") || "crypto";
     const cleared = clearTransactionsForSymbol(symbol, isDemo, assetType);
     if (cleared) recordPortfolioSnapshots();
     res.json({ success: cleared });
@@ -172,6 +174,26 @@ export function createPortfolioAlertsRouter(deps: PortfolioAlertsRouterDeps) {
   router.get("/api/portfolio", (req, res) => {
     const isDemo = req.query.isDemo === "true";
     res.json({ success: true, portfolio: getPortfolio(isDemo) });
+  });
+
+  router.get("/api/portfolio/benchmark/:market", async (req, res) => {
+    const market = req.params.market;
+    if (market !== "crypto" && market !== "gpw" && market !== "eu") {
+      res.status(400).json({ success: false });
+      return;
+    }
+    const first = getTransactions().reduce<string | null>((earliest, tx) => {
+      if (tx.isDemo || (tx.assetType || "crypto") !== market) return earliest;
+      return !earliest || Date.parse(tx.date) < Date.parse(earliest) ? tx.date : earliest;
+    }, null);
+    const through = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    if (!first || first.slice(0, 10) > through) { res.json({ success: true, prices: [] }); return; }
+    try {
+      const prices = await fetchDailyPrices(benchmarks[market], market, first.slice(0, 10), through);
+      res.json({ success: true, prices });
+    } catch {
+      res.status(502).json({ success: false });
+    }
   });
 
   router.get("/api/portfolio/history", (req, res) => {

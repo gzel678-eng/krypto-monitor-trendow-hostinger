@@ -19,6 +19,9 @@ const TEST_FILES = [
   "tests/llmSources.test.ts",
   "tests/codexProvider.test.ts",
   "tests/gpwChartAggregation.test.ts",
+  "tests/mainChartUpdate.test.ts",
+  "tests/portfolioChart.test.ts",
+  "tests/portfolioAnalytics.test.ts",
 ];
 
 const startedAt = Date.now();

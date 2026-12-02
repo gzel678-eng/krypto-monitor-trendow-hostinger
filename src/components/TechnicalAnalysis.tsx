@@ -6,6 +6,7 @@ import { Brain, Sparkles, ShieldCheck, AlertCircle, Loader2, Calendar, Clock, Ro
 import { AnalysisChatModal } from "./AnalysisChatModal";
 import { AssetIcon } from "./AssetIcon";
 import { fetchHistoricalCached } from "../utils/historicalCache";
+import { THEME_CHANGE_EVENT, getThemeDefinition, type ThemeDefinition } from "../utils/themes";
 
 import {
   calculateEMA,
@@ -499,21 +500,22 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
             ? { type: "price" as const, precision: 4, minMove: 0.0001 }
             : { type: "price" as const, precision: 2, minMove: 0.01 };
 
+    const themeChart = getThemeDefinition().chart;
     const chart = createChart(container, {
       width: container.clientWidth || 800,
       height: chartTotalHeight,
       layout: {
-        background: { color: "#020617" },
-        textColor: "#94a3b8",
+        background: { color: themeChart.background },
+        textColor: themeChart.textColor,
         panes: {
-          separatorColor: "rgba(30, 41, 59, 0.7)",
-          separatorHoverColor: "rgba(56, 189, 248, 0.5)",
+          separatorColor: themeChart.separatorColor,
+          separatorHoverColor: themeChart.separatorHoverColor,
           enableResize: true,
         },
       },
       grid: {
-        vertLines: { color: "rgba(30, 41, 59, 0.2)" },
-        horzLines: { color: "rgba(30, 41, 59, 0.2)" },
+        vertLines: { color: themeChart.gridColor },
+        horzLines: { color: themeChart.gridColor },
       },
       timeScale: {
         timeVisible: true,
@@ -757,11 +759,31 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
       ? new ResizeObserver(() => handleResize())
       : null;
     resizeObserver?.observe(container);
+    const handleThemeChange = (event: Event) => {
+      const nextTheme = (event as CustomEvent<ThemeDefinition>).detail ?? getThemeDefinition();
+      chart.applyOptions({
+        layout: {
+          background: { color: nextTheme.chart.background },
+          textColor: nextTheme.chart.textColor,
+          panes: {
+            separatorColor: nextTheme.chart.separatorColor,
+            separatorHoverColor: nextTheme.chart.separatorHoverColor,
+          },
+        },
+        grid: {
+          vertLines: { color: nextTheme.chart.gridColor },
+          horzLines: { color: nextTheme.chart.gridColor },
+        },
+      });
+    };
+
     window.addEventListener("resize", handleResize);
+    window.addEventListener(THEME_CHANGE_EVENT, handleThemeChange);
 
     return () => {
       resizeObserver?.disconnect();
       window.removeEventListener("resize", handleResize);
+      window.removeEventListener(THEME_CHANGE_EVENT, handleThemeChange);
       if (chartRef.current) {
         chartRef.current.remove();
         chartRef.current = null;
@@ -1094,7 +1116,7 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
             <div
               ref={chartContainerRef}
               style={{ height: `${chartTotalHeight}px` }}
-              className="relative w-full bg-[#020617] rounded-lg overflow-hidden border border-slate-900/60"
+              className="relative w-full bg-slate-950 rounded-lg overflow-hidden border border-slate-900/60"
             />
 
             {/* Panel dodawania linii wsparcia/oporu */}

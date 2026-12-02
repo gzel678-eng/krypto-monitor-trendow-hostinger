@@ -7,6 +7,12 @@
   --animate-fade-in: fade-in 0.25s ease-out;
   --animate-slide-up: slide-up 0.3s ease-out;
 
+  --color-app-bg: var(--app-bg, #0e1117);
+  --color-slate-850: var(--app-slate-850, #1b1f2a);
+  --color-slate-855: var(--app-slate-855, #1e2330);
+  --color-slate-450: var(--app-slate-450, #8a94a6);
+  --color-slate-350: var(--app-slate-350, #b8c1d1);
+
   @keyframes fade-in {
     from { opacity: 0; }
     to { opacity: 1; }
@@ -17,8 +23,226 @@
   }
 }
 
+/* ============================================================================
+   THEME DEFINITIONS — Google & Gemini Color Palettes
+   ============================================================================ */
+
+/* 1. Gemini Midnight (Default) */
+:root,
+:root[data-theme="gemini-dark"] {
+  --app-bg: #0e1117;
+  --app-scrollbar-track: rgba(14, 17, 23, 0.85);
+  --app-scrollbar-thumb: rgba(60, 68, 86, 0.85);
+  --app-scrollbar-hover: rgba(138, 180, 248, 0.8);
+
+  --color-slate-950: #090b10;
+  --color-slate-900: #151922;
+  --color-slate-800: #252b38;
+  --color-slate-700: #353d4f;
+  --color-slate-600: #505a70;
+  --color-slate-500: #768199;
+  --color-slate-400: #9aa0a6;
+  --color-slate-300: #c4c7c5;
+  --color-slate-200: #e3e3e3;
+  --color-slate-100: #f1f3f4;
+  --color-slate-50: #ffffff;
+
+  --app-slate-850: #1c212c;
+  --app-slate-855: #202634;
+  --app-slate-450: #8a92a2;
+  --app-slate-350: #b3b9c4;
+
+  /* Gemini Blue & Sparkle Violet accents */
+  --color-cyan-300: #a8c7fa;
+  --color-cyan-400: #8ab4f8;
+  --color-cyan-500: #4285f4;
+  --color-cyan-600: #1a73e8;
+  --color-cyan-950: #13223b;
+  --color-indigo-300: #d7aefb;
+  --color-indigo-400: #c58af9;
+  --color-indigo-500: #a142f4;
+}
+
+/* 2. Gemini Nebula (Deep Violet / AI Gradient Shade) */
+:root[data-theme="gemini-nebula"] {
+  --app-bg: #0d0a1a;
+  --app-scrollbar-track: rgba(13, 10, 26, 0.85);
+  --app-scrollbar-thumb: rgba(74, 61, 122, 0.8);
+  --app-scrollbar-hover: rgba(192, 132, 252, 0.8);
+
+  --color-slate-950: #080612;
+  --color-slate-900: #151128;
+  --color-slate-800: #282147;
+  --color-slate-700: #3a3164;
+  --color-slate-600: #564b8a;
+  --color-slate-500: #7f74ad;
+  --color-slate-400: #a39bc7;
+  --color-slate-300: #cbc5e3;
+  --color-slate-200: #e6e2f5;
+  --color-slate-100: #f4f2fc;
+  --color-slate-50: #ffffff;
+
+  --app-slate-850: #1e1838;
+  --app-slate-855: #231c40;
+  --app-slate-450: #9188b8;
+  --app-slate-350: #bab3d9;
+
+  --color-cyan-300: #93c5fd;
+  --color-cyan-400: #60a5fa;
+  --color-cyan-500: #3b82f6;
+  --color-cyan-950: #161838;
+  --color-indigo-300: #d8b4fe;
+  --color-indigo-400: #c084fc;
+  --color-indigo-500: #a855f7;
+}
+
+/* 3. Google Material Dark (Obsidian / Neutral Graphite) */
+:root[data-theme="google-slate"] {
+  --app-bg: #121316;
+  --app-scrollbar-track: rgba(18, 19, 22, 0.85);
+  --app-scrollbar-thumb: rgba(68, 71, 78, 0.85);
+  --app-scrollbar-hover: rgba(66, 133, 244, 0.8);
+
+  --color-slate-950: #0c0d0f;
+  --color-slate-900: #1b1c20;
+  --color-slate-800: #2b2d33;
+  --color-slate-700: #3c3f47;
+  --color-slate-600: #5c606b;
+  --color-slate-500: #80868b;
+  --color-slate-400: #9aa0a6;
+  --color-slate-300: #bdc1c6;
+  --color-slate-200: #e8eaed;
+  --color-slate-100: #f1f3f4;
+  --color-slate-50: #ffffff;
+
+  --app-slate-850: #222429;
+  --app-slate-855: #26282e;
+  --app-slate-450: #8e949c;
+  --app-slate-350: #b0b5bc;
+
+  --color-cyan-300: #8ab4f8;
+  --color-cyan-400: #669df6;
+  --color-cyan-500: #4285f4;
+  --color-cyan-600: #1a73e8;
+  --color-cyan-950: #17253d;
+  --color-emerald-400: #34a853;
+  --color-emerald-500: #34a853;
+}
+
+/* 4. Google Finance Teal (Dark Emerald & Teal Shade) */
+:root[data-theme="gemini-emerald"] {
+  --app-bg: #081412;
+  --app-scrollbar-track: rgba(8, 20, 18, 0.85);
+  --app-scrollbar-thumb: rgba(34, 71, 63, 0.85);
+  --app-scrollbar-hover: rgba(52, 168, 83, 0.8);
+
+  --color-slate-950: #050d0c;
+  --color-slate-900: #0f211e;
+  --color-slate-800: #1c3833;
+  --color-slate-700: #284f48;
+  --color-slate-600: #3f7369;
+  --color-slate-500: #68948b;
+  --color-slate-400: #8fb0a9;
+  --color-slate-300: #bad1cc;
+  --color-slate-200: #ddeae7;
+  --color-slate-100: #eff7f5;
+  --color-slate-50: #ffffff;
+
+  --app-slate-850: #152c28;
+  --app-slate-855: #19332e;
+  --app-slate-450: #7da39b;
+  --app-slate-350: #a6c4bd;
+
+  --color-cyan-300: #5eead4;
+  --color-cyan-400: #2dd4bf;
+  --color-cyan-500: #14b8a6;
+  --color-cyan-950: #0c2b26;
+  --color-emerald-400: #34d399;
+  --color-emerald-500: #34a853;
+}
+
+/* 5. Google Daylight (Light Mode — Google Workspace / Google Finance) */
+:root[data-theme="google-light"] {
+  --app-bg: #f8f9fa;
+  --app-scrollbar-track: rgba(241, 243, 244, 0.95);
+  --app-scrollbar-thumb: rgba(189, 193, 198, 0.9);
+  --app-scrollbar-hover: rgba(26, 115, 232, 0.75);
+
+  --color-slate-950: #f1f3f4;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #dadce0;
+  --color-slate-700: #bdc1c6;
+  --color-slate-600: #80868b;
+  --color-slate-500: #5f6368;
+  --color-slate-400: #5f6368;
+  --color-slate-300: #3c4043;
+  --color-slate-200: #202124;
+  --color-slate-100: #171717;
+  --color-slate-50: #000000;
+
+  --app-slate-850: #e8eaed;
+  --app-slate-855: #e1e3e6;
+  --app-slate-450: #5f6368;
+  --app-slate-350: #3c4043;
+
+  --color-cyan-300: #1967d2;
+  --color-cyan-400: #1a73e8;
+  --color-cyan-500: #1a73e8;
+  --color-cyan-600: #174ea6;
+  --color-cyan-950: #e8f0fe;
+  --color-emerald-300: #137333;
+  --color-emerald-400: #1e8e3e;
+  --color-emerald-950: #e6f4ea;
+  --color-rose-400: #d93025;
+  --color-amber-200: #5f3700;
+  --color-amber-300: #b06000;
+  --color-amber-400: #e37400;
+  --color-amber-950: #fef7e0;
+  --color-indigo-300: #7627bb;
+  --color-indigo-400: #8430ce;
+  --color-indigo-950: #f3e8fd;
+  --color-violet-300: #7627bb;
+  --color-violet-400: #8430ce;
+  --color-sky-400: #1a73e8;
+  --color-sky-950: #e8f0fe;
+}
+
+/* 6. Krypto Classic (Original Navy Slate) */
+:root[data-theme="classic-slate"] {
+  --app-bg: #0f172a;
+  --app-scrollbar-track: rgba(15, 23, 42, 0.8);
+  --app-scrollbar-thumb: rgba(51, 65, 85, 0.8);
+  --app-scrollbar-hover: rgba(16, 185, 129, 0.7);
+
+  --app-slate-850: #1e293b;
+  --app-slate-855: #1e293b;
+  --app-slate-450: #94a3b8;
+  --app-slate-350: #cbd5e1;
+}
+
+/* Light theme readability adjustments for headings & prose */
+:root[data-theme="google-light"] header .text-white,
+:root[data-theme="google-light"] main .text-white:not([class*="bg-emerald-"]):not([class*="bg-cyan-"]):not([class*="bg-blue-"]):not([class*="bg-indigo-"]):not([class*="bg-violet-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-sky-"]),
+:root[data-theme="google-light"] section .text-white:not([class*="bg-emerald-"]):not([class*="bg-cyan-"]):not([class*="bg-blue-"]):not([class*="bg-indigo-"]):not([class*="bg-violet-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-sky-"]),
+:root[data-theme="google-light"] aside .text-white:not([class*="bg-emerald-"]):not([class*="bg-cyan-"]):not([class*="bg-blue-"]):not([class*="bg-indigo-"]):not([class*="bg-violet-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-sky-"]) {
+  color: #202124;
+}
+
+:root[data-theme="google-light"] .prose-invert {
+  --tw-prose-body: #3c4043;
+  --tw-prose-headings: #202124;
+  --tw-prose-bold: #202124;
+  --tw-prose-links: #1a73e8;
+  --tw-prose-code: #1a73e8;
+}
+
 html {
   scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--app-bg);
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 /* Custom fine-scrollbar style for application elements */
@@ -28,26 +252,25 @@ html {
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.8);
+  background: var(--app-scrollbar-track, rgba(15, 23, 42, 0.8));
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(51, 65, 85, 0.8);
+  background: var(--app-scrollbar-thumb, rgba(51, 65, 85, 0.8));
   border-radius: 4px;
-  border: 1px solid rgba(30, 41, 59, 0.5);
+  border: 1px solid rgba(30, 41, 59, 0.25);
   transition: background-color 0.2s ease;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(16, 185, 129, 0.7);
-  box-shadow: 0 0 10px rgba(16, 185, 129, 0.4);
+  background: var(--app-scrollbar-hover, rgba(16, 185, 129, 0.7));
 }
 
 /* Firefox scrollbar support */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(51, 65, 85, 0.8) rgba(15, 23, 42, 0.8);
+  scrollbar-color: var(--app-scrollbar-thumb, rgba(51, 65, 85, 0.8)) var(--app-scrollbar-track, rgba(15, 23, 42, 0.8));
 }
 
 /* Custom scrollbar utility class */
@@ -57,14 +280,14 @@ html {
 }
 
 .custom-scrollbar::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.5);
+  background: var(--app-scrollbar-track, rgba(15, 23, 42, 0.5));
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(71, 85, 105, 0.6);
+  background: var(--app-scrollbar-thumb, rgba(71, 85, 105, 0.6));
   border-radius: 3px;
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(56, 189, 248, 0.8);
+  background: var(--app-scrollbar-hover, rgba(56, 189, 248, 0.8));
 }

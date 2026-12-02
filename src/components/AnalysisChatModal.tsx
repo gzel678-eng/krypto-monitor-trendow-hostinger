@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import { X, Send, Bot, User, Sparkles, Loader2, MessageSquare, ArrowRight } from "lucide-react";
+import type { AssetType } from "../types";
 
 interface ChatMessage {
   role: "user" | "assistant";
@@ -17,7 +18,7 @@ interface AnalysisChatModalProps {
   currentPrice: number;
   change24h: number;
   interval: string;
-  assetType: "crypto" | "gpw";
+  assetType: AssetType;
   tipsText: string;
   metrics: any;
   onChat: (messages: Array<{ role: string; content: string }>, context: any) => Promise<any>;

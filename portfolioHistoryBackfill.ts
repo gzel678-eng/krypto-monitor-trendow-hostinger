@@ -3,14 +3,14 @@ import { toYahooGpwSymbol } from "./marketData";
 import { getTransactions, isPortfolioHistoryBackfilled, saveBackfilledPortfolioHistory } from "./alertsStore";
 import { reconstructCashHistory, reconstructDailyHistory, type DailyPrice } from "./src/utils/portfolioHistoryReconstruction";
 
-type AssetType = "crypto" | "gpw";
+type AssetType = "crypto" | "gpw" | "eu";
 
 function dayOf(date: string | number): string {
   return new Date(date).toISOString().slice(0, 10);
 }
 
-async function fetchDailyPrices(symbol: string, assetType: AssetType, from: string, through: string): Promise<DailyPrice[]> {
-  if (assetType === "gpw") {
+export async function fetchDailyPrices(symbol: string, assetType: AssetType, from: string, through: string): Promise<DailyPrice[]> {
+  if (assetType === "gpw" || assetType === "eu") {
     const period1 = Date.parse(`${from}T00:00:00.000Z`) / 1000;
     const period2 = (Date.parse(`${through}T00:00:00.000Z`) + 86400000) / 1000;
     const yahooSymbol = toYahooGpwSymbol(symbol);
@@ -68,7 +68,7 @@ export async function backfillPortfolioHistory(isDemo = false): Promise<string[]
   const yesterday = dayOf(Date.now() - 86400000);
   const errors: string[] = [];
   if (isDemo) {
-    for (const assetType of ["crypto", "gpw"] as const) {
+    for (const assetType of ["crypto", "gpw", "eu"] as const) {
       if (isPortfolioHistoryBackfilled(assetType, "__CASH__", true)) continue;
       const cashPoints = reconstructCashHistory(transactions, assetType, yesterday);
       saveBackfilledPortfolioHistory(assetType, "__CASH__", cashPoints, true);

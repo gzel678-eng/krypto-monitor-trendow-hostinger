@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from "react";
 import ReactMarkdown from "react-markdown";
-import { CryptoData, PriceAlert, PortfolioCoin, PortfolioHistoryPoint, SearchTrendResult, NotificationLog } from "./types";
+import { CryptoData, PriceAlert, PortfolioCoin, PortfolioHistoryPoint, SearchTrendResult, NotificationLog, AssetType } from "./types";
 const PortfolioHistory = React.lazy(() => import("./components/PortfolioHistory").then((m) => ({ default: m.PortfolioHistory })));
 const MainPriceChart = React.lazy(() => import("./components/MainPriceChart").then((m) => ({ default: m.MainPriceChart })));
 import { fetchHistoricalCached } from "./utils/historicalCache";
 import { playAlertSound } from "./utils/audio";
 import { getVerifiedPrice } from "./utils/portfolioValuation";
+import { getAssetCurrencyFormat } from "./utils/assetFormat";
 import {
   buildAiRequestHeaders,
   getEffectiveProviderLabel,
@@ -19,6 +20,8 @@ const TechnicalAnalysis = React.lazy(() => import("./components/TechnicalAnalysi
 const MarketNews = React.lazy(() => import("./components/MarketNews").then((m) => ({ default: m.MarketNews })));
 const ExpertConsensusWidget = React.lazy(() => import("./components/ExpertConsensusWidget").then((m) => ({ default: m.ExpertConsensusWidget })));
 import { IndexConstituentsWidget } from "./components/IndexConstituentsWidget";
+import { ThemeSelector } from "./components/ThemeSelector";
+import { applyTheme, getStoredThemeId, type ThemeId } from "./utils/themes";
 const BacktesterWidget = React.lazy(() => import("./components/BacktesterWidget").then((m) => ({ default: m.BacktesterWidget })));
 const InvestorJournal = React.lazy(() => import("./components/InvestorJournal").then((m) => ({ default: m.InvestorJournal })));
 import { detectPatterns } from "./utils/patternRecognition";
@@ -88,9 +91,9 @@ export default function App() {
     }
   };
   // --- States ---
-  const [activeAssetTab, setActiveAssetTab] = useState<"crypto" | "gpw">(() => {
+  const [activeAssetTab, setActiveAssetTab] = useState<AssetType>(() => {
     const saved = localStorage.getItem("activeAssetTab");
-    return (saved === "crypto" || saved === "gpw") ? saved : "crypto";
+    return (saved === "crypto" || saved === "gpw" || saved === "eu") ? saved : "crypto";
   });
   const [usdPlnRate, setUsdPlnRate] = useState<number>(4.0);
   const [portfolioCurrency, setPortfolioCurrency] = useState<"PLN" | "USD">("PLN");
@@ -154,6 +157,7 @@ export default function App() {
   }, [activeAssetTab]);
   const [coins, setCoins] = useState<CryptoData[]>([]);
   const [gpwAssets, setGpwAssets] = useState<CryptoData[]>([]);
+  const [euAssets, setEuAssets] = useState<CryptoData[]>([]);
   const [selectedCoin, setSelectedCoin] = useState<CryptoData | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isUpdatesFrozen, setIsUpdatesFrozen] = useState<boolean>(false);
@@ -256,6 +260,11 @@ export default function App() {
 
   const [llmProvider, setLlmProvider] = useState<LlmProviderChoice>(() => getStoredLlmProvider());
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+  const [themeId, setThemeId] = useState<ThemeId>(() => getStoredThemeId());
+
+  useEffect(() => {
+    applyTheme(themeId);
+  }, [themeId]);
 
   // Trends & Search Grounding State
   const [searchKeyword, setSearchKeyword] = useState("referendum kraków");
@@ -415,15 +424,17 @@ export default function App() {
       try {
         const payload = JSON.parse(event.data);
 
-        if (isUpdatesFrozenRef.current && (payload.type === "crypto_price" || payload.type === "crypto_prices" || payload.type === "gpw_prices")) {
+        if (isUpdatesFrozenRef.current && (payload.type === "crypto_price" || payload.type === "crypto_prices" || payload.type === "gpw_prices" || payload.type === "eu_prices")) {
           return;
         }
 
         if (payload.type === "initial") {
           const crypto = (payload.crypto || []).map((c: any) => ({ ...c, assetType: "crypto" }));
           const gpw = (payload.gpw || []).map((g: any) => ({ ...g, assetType: "gpw" }));
+          const eu = (payload.eu || []).map((e: any) => ({ ...e, assetType: "eu" }));
           setCoins(crypto);
           setGpwAssets(gpw);
+          if (eu.length > 0) setEuAssets(eu);
         } else if (payload.type === "crypto_price") {
           const coinData = { ...payload.data, assetType: "crypto" };
           setCoins((prev) => {
@@ -440,6 +451,9 @@ export default function App() {
         } else if (payload.type === "gpw_prices") {
           const gpw = (payload.data || []).map((g: any) => ({ ...g, assetType: "gpw" }));
           setGpwAssets(gpw);
+        } else if (payload.type === "eu_prices") {
+          const eu = (payload.data || []).map((e: any) => ({ ...e, assetType: "eu" }));
+          setEuAssets(eu);
         } else if (payload.type === "notification") {
           setNotifications((prev) => [payload.data, ...prev]);
           if (soundEnabledRef.current) playAlertSound();
@@ -488,9 +502,15 @@ export default function App() {
     if (activeAssetTab === "crypto") {
       setNewAlertSymbol("BTC");
       setNewTxSymbol("BTC");
-    } else {
+    } else if (activeAssetTab === "gpw") {
       setNewAlertSymbol("WIG20");
       setNewTxSymbol("WIG20");
+    } else {
+      setNewAlertSymbol("DAX");
+      setNewTxSymbol("DAX");
+      if (euAssets.length === 0) {
+        void fetchEuPrices();
+      }
     }
   }, [activeAssetTab]);
 
@@ -515,8 +535,17 @@ export default function App() {
         const updated = gpwAssets.find(c => c.symbol === selectedCoin.symbol);
         if (updated) setSelectedCoin(updated);
       }
+    } else if (activeAssetTab === "eu" && euAssets.length > 0) {
+      if (!selectedCoin || selectedCoin.assetType !== "eu") {
+        const targetSymbol = savedSymbol || "DAX";
+        const found = euAssets.find(c => c.symbol === targetSymbol) || euAssets.find(c => c.symbol === "DAX") || euAssets[0];
+        if (found) setSelectedCoin(found);
+      } else {
+        const updated = euAssets.find(c => c.symbol === selectedCoin.symbol);
+        if (updated) setSelectedCoin(updated);
+      }
     }
-  }, [coins, gpwAssets, activeAssetTab]);
+  }, [coins, gpwAssets, euAssets, activeAssetTab]);
 
   const [mainChartData, setMainChartData] = useState<{
     prices: number[];
@@ -675,6 +704,23 @@ export default function App() {
       }
     } catch (err) {
       console.error("Networking error getting GPW prices:", err);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
+  const fetchEuPrices = async () => {
+    setIsRefreshing(true);
+    try {
+      const response = await fetch("/api/eu/prices");
+      const json = await response.json();
+      if (json.success) {
+        setEuAssets(json.data.map((c: any) => ({ ...c, assetType: "eu" })));
+      } else {
+        console.error("Backend failed to yield real-time EU prices");
+      }
+    } catch (err) {
+      console.error("Networking error getting EU prices:", err);
     } finally {
       setIsRefreshing(false);
     }
@@ -1108,7 +1154,7 @@ export default function App() {
     let missingCurrentPrices = 0;
 
     const filteredPortfolio = portfolio.filter((p) => (p.assetType || "crypto") === activeAssetTab);
-    const activeAssetsList = activeAssetTab === "crypto" ? coins : gpwAssets;
+    const activeAssetsList = activeAssetTab === "crypto" ? coins : activeAssetTab === "gpw" ? gpwAssets : euAssets;
 
     filteredPortfolio.forEach((p) => {
       const currentPrice = streamConnected ? getVerifiedPrice(activeAssetsList, p.symbol) : null;
@@ -1199,7 +1245,7 @@ export default function App() {
     let missingCombinedPrices = 0;
     portfolio.forEach((p) => {
       const isCrypto = (p.assetType || "crypto") === "crypto";
-      const activeList = isCrypto ? coins : gpwAssets;
+      const activeList = isCrypto ? coins : (p.assetType === "eu" ? euAssets : gpwAssets);
       const currentPrice = streamConnected ? getVerifiedPrice(activeList, p.symbol) : null;
       let valInvested = p.amount * p.averageBuyPrice;
       let valCurrent = currentPrice === null ? 0 : p.amount * currentPrice;
@@ -1264,16 +1310,16 @@ export default function App() {
   };
 
   const portfolioStats = calculatePortfolioStats();
-  const activeAssets = activeAssetTab === "crypto" ? coins : gpwAssets;
+  const activeAssets = activeAssetTab === "crypto" ? coins : activeAssetTab === "gpw" ? gpwAssets : euAssets;
   const activePartialSimulatedCount = activeAssets.filter((asset) => asset.isSimulated).length;
   const activeDataSimulated = activeAssets.length > 0 && activePartialSimulatedCount / activeAssets.length >= 0.5;
   const showPartialSimulationNotice = !activeDataSimulated && activePartialSimulatedCount > 0;
 
   return (
-    <div className="min-h-screen bg-[#0F172A] text-slate-200 font-sans flex flex-col antialiased">
+    <div className="min-h-screen bg-app-bg text-slate-200 font-sans flex flex-col antialiased">
 
       {/* HEADER SECTION - High Density Styled with live coin ticker feeds */}
-      <header className="h-14 border-b border-slate-800 flex items-center justify-between px-4 bg-[#0F172A] shrink-0 sticky top-0 z-40">
+      <header className="h-14 border-b border-slate-800 flex items-center justify-between px-4 bg-app-bg shrink-0 sticky top-0 z-40">
         <div className="flex items-center gap-6">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 bg-gradient-to-br from-cyan-500 to-emerald-500 rounded-lg flex items-center justify-center font-bold text-slate-950 text-sm shadow-lg shadow-cyan-500/20">
@@ -1288,10 +1334,9 @@ export default function App() {
 
           {/* Inline Ticker Feed showing Live Exchange Feed */}
           <div className="hidden md:flex gap-5 text-xs font-mono">
-            {(activeAssetTab === "crypto" ? coins : gpwAssets).slice(0, 3).map((asset) => {
+            {activeAssets.slice(0, 3).map((asset) => {
               const profitStr = asset.change24h >= 0 ? "+" : "";
-              const curPref = activeAssetTab === "gpw" ? "" : "$";
-              const curSign = activeAssetTab === "gpw" ? " zł" : "";
+              const { prefix: curPref, suffix: curSign } = getAssetCurrencyFormat(asset, activeAssetTab);
               return (
                 <div key={asset.id} className="flex gap-1.5 items-center bg-slate-900/40 border border-slate-800 px-2.5 py-1 rounded">
                   <span className="text-slate-400 font-semibold">{asset.symbol}:</span>
@@ -1319,6 +1364,9 @@ export default function App() {
             <Sparkles className="w-3 h-3" />
             {getEffectiveProviderLabel()}
           </button>
+
+          {/* Theme Selector */}
+          <ThemeSelector currentTheme={themeId} onSelectTheme={setThemeId} />
 
           {/* Audio Indicator */}
           <button
@@ -1421,7 +1469,7 @@ export default function App() {
       {/* DASHBOARD CONTENT BODY GROUP */}
       <div className="flex-1 flex overflow-hidden">
         {/* SIDE BAR MINI - Left Column Rail controls for responsive panels */}
-        <nav className="w-14 shrink-0 border-r border-slate-800/80 flex flex-col items-center py-4 gap-6 bg-[#0F172A] hidden sm:flex">
+        <nav className="w-14 shrink-0 border-r border-slate-800/80 flex flex-col items-center py-4 gap-6 bg-app-bg hidden sm:flex">
           <button
             onClick={() => setActiveMainTab("dashboard")}
             className={`p-2 rounded-lg border transition cursor-pointer ${activeMainTab === "dashboard"
@@ -1504,7 +1552,7 @@ export default function App() {
 
 
           {/* LEFT CONTAINER VIEW-PORT - Houses tickers, graphing, real-time metrics, search trends */}
-          <section className="flex-1 bg-[#0F172A] p-4 lg:p-6 space-y-6 overflow-x-hidden min-w-0 relative">
+          <section className="flex-1 bg-app-bg p-4 lg:p-6 space-y-6 overflow-x-hidden min-w-0 relative">
             {/* STICKY TOP SCROLL PROGRESS BAR (BELKA PRZEWIJANIA) */}
             <div className="sticky -top-4 lg:-top-6 left-0 right-0 z-30 w-full bg-slate-950/80 h-1.5 backdrop-blur-md pointer-events-none overflow-hidden shrink-0 -mt-4 -mx-4 lg:-mt-6 lg:-mx-6 mb-4">
               <div
@@ -1597,7 +1645,7 @@ export default function App() {
             {activeMainTab === "dashboard" && (
               <>
                 {/* DASHBOARD SECTION QUICK-JUMP TOOLBAR */}
-                <div className="sticky top-0 z-20 bg-[#0F172A]/90 backdrop-blur-md border border-slate-800/80 rounded-xl py-2 px-3 mb-4 flex items-center justify-between gap-3 overflow-x-auto custom-scrollbar shadow-lg">
+                <div className="sticky top-0 z-20 bg-app-bg/90 backdrop-blur-md border border-slate-800/80 rounded-xl py-2 px-3 mb-4 flex items-center justify-between gap-3 overflow-x-auto custom-scrollbar shadow-lg">
                   <div className="flex items-center gap-2 text-2xs font-mono">
                     <span className="text-slate-400 font-bold uppercase tracking-wider hidden sm:inline mr-1 flex items-center gap-1">
                       <Sliders className="w-3.5 h-3.5 text-cyan-400" /> Szybki skok:
@@ -1673,13 +1721,13 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Real-time Crypto/GPW Listings Widget */}
+                {/* Real-time Crypto/GPW/EU Listings Widget */}
                 <CryptoList
-                  coins={activeAssetTab === "crypto" ? coins : gpwAssets}
+                  coins={activeAssets}
                   onSelectCoin={handleSelectCoin}
                   selectedSymbol={selectedCoin?.symbol || ""}
                   onQuickAlert={handleQuickAlertSetup}
-                  onRefresh={activeAssetTab === "crypto" ? fetchPrices : fetchGpwPrices}
+                  onRefresh={activeAssetTab === "crypto" ? fetchPrices : activeAssetTab === "gpw" ? fetchGpwPrices : fetchEuPrices}
                   isRefreshing={isRefreshing}
                   activeAssetTab={activeAssetTab}
                   setActiveAssetTab={setActiveAssetTab}
@@ -1831,13 +1879,14 @@ export default function App() {
                     {selectedCoin && mainChartData.prices && mainChartData.prices.length > 1 ? (
                       <React.Suspense fallback={<div className="h-[155px] flex items-center justify-center text-slate-500 font-mono text-xs">Ładowanie wykresu...</div>}>
                         <MainPriceChart
+                          key={`${selectedCoin.assetType}:${selectedCoin.symbol}:${chartInterval}`}
                           prices={mainChartData.prices}
                           volumes={mainChartData.volumes}
                           timestamps={mainChartData.timestamps}
                           chartColor={chartColor}
                           interval={chartInterval}
-                          currencyPrefix={activeAssetTab === "gpw" ? "" : "$"}
-                          currencySuffix={activeAssetTab === "gpw" ? " zł" : ""}
+                          currencyPrefix={getAssetCurrencyFormat(selectedCoin, activeAssetTab).prefix}
+                          currencySuffix={getAssetCurrencyFormat(selectedCoin, activeAssetTab).suffix}
                         />
                       </React.Suspense>
                     ) : mainChartData.loading ? (
@@ -1942,15 +1991,16 @@ export default function App() {
                 </div>
 
                 {/* Index Constituents Widget (rendered if selected GPW asset is an index or belongs to one) */}
-                {selectedCoin?.assetType === "gpw" && (() => {
+                {(selectedCoin?.assetType === "gpw" || selectedCoin?.assetType === "eu") && (() => {
+                  const pool = selectedCoin.assetType === "eu" ? euAssets : gpwAssets;
                   const activeIndex = selectedCoin.indexCategory === "index"
                     ? selectedCoin
-                    : gpwAssets.find(a => a.indexCategory === "index" && a.symbol.toLowerCase() === selectedCoin.indexCategory?.toLowerCase());
+                    : pool.find(a => a.indexCategory === "index" && a.symbol.toLowerCase() === selectedCoin.indexCategory?.toLowerCase());
                   return activeIndex ? (
                     <div id="index-constituents-section" className="scroll-mt-14">
                     <IndexConstituentsWidget
                       selectedIndex={activeIndex}
-                      gpwAssets={gpwAssets}
+                      gpwAssets={pool}
                       selectedSymbol={selectedCoin.symbol}
                       onSelectCoin={handleSelectCoin}
                     />
@@ -2539,7 +2589,7 @@ export default function App() {
                   {portfolioTab === "holdings" && (
                     <div className="space-y-4">
                       <React.Suspense fallback={<div className="p-4 text-xs font-mono text-slate-400">Ładowanie historii portfela...</div>}>
-        <PortfolioHistory points={portfolioHistory} startedAt={portfolioTrackingStartedAt} firstTransactionAt={portfolioFirstTransactionAt} backfillRunning={portfolioBackfillRunning} backfillErrors={portfolioBackfillErrors} assetType={activeAssetTab} currency={portfolioCurrency} usdPlnRate={usdPlnRate} />
+        <PortfolioHistory key={`${isDemoMode}:${activeAssetTab}`} isDemo={isDemoMode} transactions={transactions} points={portfolioHistory} startedAt={portfolioTrackingStartedAt} firstTransactionAt={portfolioFirstTransactionAt} backfillRunning={portfolioBackfillRunning} backfillErrors={portfolioBackfillErrors} assetType={activeAssetTab} currency={portfolioCurrency} usdPlnRate={usdPlnRate} />
       </React.Suspense>
                       {/* Overall Value Indicator */}
                       <div className="bg-slate-950/80 p-4 border border-slate-850 rounded-xl relative overflow-hidden">
@@ -3088,7 +3138,7 @@ export default function App() {
       </div>
 
       {/* MOBILE BOTTOM NAVIGATION BAR */}
-      <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#0F172A]/95 border-t border-slate-800 backdrop-blur-md flex items-center justify-around py-1.5 px-2 sm:hidden shadow-2xl">
+      <div className="fixed bottom-0 left-0 right-0 z-50 bg-app-bg/95 border-t border-slate-800 backdrop-blur-md flex items-center justify-around py-1.5 px-2 sm:hidden shadow-2xl">
         <button
           onClick={() => setActiveMainTab("dashboard")}
           className={`flex flex-col items-center gap-0.5 px-2.5 py-1 rounded-lg text-[10px] font-mono transition ${activeMainTab === "dashboard" ? "text-cyan-400 font-bold bg-slate-800/80" : "text-slate-400"}`}

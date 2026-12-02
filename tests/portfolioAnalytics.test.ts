@@ -1,0 +1,10 @@
+import assert from "node:assert/strict";
+import { analyzeInvestment, hasMissingCryptoDay, alignBenchmark } from "../src/utils/portfolioAnalytics";
+import type { Transaction } from "../src/types";
+const tx = (day: number, type: "BUY" | "SELL", amount: number, price: number, fee = 0): Transaction => ({ id: `${day}`, symbol: "BTC", type, amount, price, fee, date: `2025-01-0${day}T12:00:00Z` });
+const points = [100, 220, 121].map((value, i) => ({ timestamp: `2025-01-0${i + 1}T23:00:00Z`, value }));
+const analysis = analyzeInvestment(points, [tx(1,"BUY",1,100), tx(2,"BUY",1,110), tx(3,"SELL",1,121,1)]);
+assert.equal(analysis[2].profit, 31);
+assert.ok(Math.abs(analysis[2].growth! - 241 / 210) < 1e-10);
+assert.equal(hasMissingCryptoDay(points[0].timestamp, points[2].timestamp), true);
+assert.equal(alignBenchmark(analysis, [{ day: "2025-01-02", price: 90 }, { day: "2025-01-03", price: 99 }])[0].strategy, 0);

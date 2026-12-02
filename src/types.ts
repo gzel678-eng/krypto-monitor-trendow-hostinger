@@ -1,3 +1,6 @@
+export type AssetType = "crypto" | "gpw" | "eu";
+export type ExchangeId = "BINANCE" | "GPW" | "XETRA" | "LSE";
+
 export interface CryptoData {
   id: string;
   name: string;
@@ -8,7 +11,9 @@ export interface CryptoData {
   low24h: number;
   volume: number;
   sparkline: number[];
-  assetType?: "crypto" | "gpw";
+  assetType?: AssetType;
+  exchange?: ExchangeId;
+  currency?: "USD" | "PLN" | "EUR" | "GBP";
   indexCategory?: string;
   isSimulated?: boolean;
 }
@@ -21,7 +26,7 @@ export interface PriceAlert {
   isActive: boolean;
   createdAt: string;
   triggeredAt?: string;
-  assetType?: "crypto" | "gpw";
+  assetType?: AssetType;
 
   // Advanced indicator alert fields
   alertType?: "PRICE" | "RSI" | "EMA";
@@ -34,16 +39,17 @@ export interface PortfolioCoin {
   symbol: string;
   amount: number;
   averageBuyPrice: number;
-  assetType?: "crypto" | "gpw";
+  assetType?: AssetType;
 }
 
 export interface PortfolioHistoryPoint {
   timestamp: string;
-  assetType: "crypto" | "gpw";
+  assetType: AssetType;
   symbol: string;
   amount: number;
   price: number;
   portfolioSize: number;
+  source?: "live" | "reconstructed" | null;
 }
 
 
@@ -68,7 +74,7 @@ export interface MarketNewsItem {
   summary: string;
   source: string;
   url?: string;
-  category: "Krypto" | "Giełda" | "Globalne";
+  category: "Krypto" | "Giełda" | "Europa" | "Globalne";
   sentiment: "bullish" | "bearish" | "neutral";
   timestamp: string;
 }
@@ -104,7 +110,7 @@ export interface Transaction {
   price: number;
   fee: number;
   date: string;
-  assetType?: "crypto" | "gpw";
+  assetType?: AssetType;
   isDemo?: boolean;
   notes?: string;
   emotion?: "CALM" | "FOMO" | "GREED" | "FEAR" | "PANIC";

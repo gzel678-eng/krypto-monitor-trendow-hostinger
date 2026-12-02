@@ -1,8 +1,8 @@
-import type { PortfolioHistoryPoint } from "../types";
+import type { PortfolioHistoryPoint, AssetType } from "../types";
 
 export function buildPortfolioHistorySeries(
   points: PortfolioHistoryPoint[],
-  assetType: "crypto" | "gpw",
+  assetType: AssetType,
   symbol: string | null,
   currency: "PLN" | "USD",
   usdPlnRate: number,

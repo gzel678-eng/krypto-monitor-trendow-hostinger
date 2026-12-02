@@ -1,7 +1,9 @@
 import React, { useState } from "react";
 import { CryptoData } from "../types";
-import { TrendingUp, TrendingDown, Zap, Search, LayoutGrid } from "lucide-react";
+import { TrendingUp, TrendingDown, Zap, Search, LayoutGrid, BookOpen, ChevronDown, ChevronUp, Info } from "lucide-react";
 import { AssetIcon } from "./AssetIcon";
+import { getAssetCurrencyFormat } from "../utils/assetFormat";
+import { getIndexDescription } from "../utils/indexDescriptions";
 
 interface IndexConstituentsWidgetProps {
   selectedIndex: CryptoData;
@@ -17,18 +19,20 @@ export const IndexConstituentsWidget: React.FC<IndexConstituentsWidgetProps> = (
   selectedSymbol,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
+  const [showInfo, setShowInfo] = useState(true);
 
   const category = selectedIndex.symbol.toLowerCase();
+  const indexDesc = getIndexDescription(selectedIndex.symbol);
   
   // Filter companies that belong to the current index
   const constituents = gpwAssets.filter((coin) => {
     // Exclude indices themselves
     if (coin.indexCategory === "index") return false;
     
-    // WIG contains all companies
-    if (category === "wig") return true;
+    // WIG contains all GPW companies; EUROSTOXX50 shows all EU companies
+    if (category === "wig" || category === "eurostoxx50") return true;
     
-    // Otherwise match category (e.g. "wig20" === "wig20")
+    // Otherwise match category (e.g. "wig20" === "wig20", "dax" === "dax", "ftse100" === "ftse100")
     return coin.indexCategory === category;
   });
 
@@ -79,6 +83,61 @@ export const IndexConstituentsWidget: React.FC<IndexConstituentsWidgetProps> = (
         </div>
       </div>
 
+      {/* Educational Index Description Card */}
+      {indexDesc && (
+        <div className="mb-5 bg-slate-950/70 border border-slate-800 rounded-xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowInfo((prev) => !prev)}
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-900/60 transition cursor-pointer"
+          >
+            <div className="flex items-center gap-2 flex-wrap">
+              <BookOpen className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span className="text-xs font-semibold text-slate-100">
+                Informacje o indeksie: {indexDesc.name}
+              </span>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
+                {indexDesc.region}
+              </span>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-800/40 text-indigo-300">
+                {indexDesc.indexType}
+              </span>
+            </div>
+            {showInfo ? (
+              <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {showInfo && (
+            <div className="px-4 pb-4 pt-2 border-t border-slate-800/70 space-y-2.5 text-xs">
+              <p className="text-slate-200 leading-relaxed">{indexDesc.summary}</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <div className="bg-slate-900/70 border border-slate-800/70 rounded-lg p-2.5">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-semibold block mb-0.5">
+                    Metodologia i skład
+                  </span>
+                  <span className="text-slate-300 leading-relaxed">{indexDesc.methodology}</span>
+                </div>
+                <div className="bg-slate-900/70 border border-slate-800/70 rounded-lg p-2.5">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-semibold block mb-0.5">
+                    Kluczowe sektory
+                  </span>
+                  <span className="text-slate-300 leading-relaxed">{indexDesc.keySectors}</span>
+                </div>
+              </div>
+              <div className="flex items-start gap-2 bg-cyan-950/20 border border-cyan-800/30 rounded-lg p-2.5 text-slate-300">
+                <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
+                <span>
+                  <strong className="text-cyan-300">Wskazówka edukacyjna:</strong> {indexDesc.investorNote}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Grid of companies */}
       {filteredConstituents.length > 0 ? (
         <div className="max-h-[300px] overflow-y-auto pr-1 space-y-3 custom-scrollbar">
@@ -99,11 +158,13 @@ export const IndexConstituentsWidget: React.FC<IndexConstituentsWidgetProps> = (
                   <div className="flex justify-between items-start">
                     <AssetIcon symbol={coin.symbol} name={coin.name} size="sm" isSelected={isSelected} isGpw={true} />
                     <span className="text-xs font-mono font-semibold text-slate-100">
-                      {coin.price.toLocaleString(undefined, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}{" "}
-                      zł
+                      {(() => {
+                        const fmt = getAssetCurrencyFormat(coin, coin.assetType || "gpw");
+                        return `${fmt.prefix}${coin.price.toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}${fmt.suffix}`;
+                      })()}
                     </span>
                   </div>
 
