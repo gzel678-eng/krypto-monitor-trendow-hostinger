@@ -306,7 +306,7 @@ export const CryptoList: React.FC<CryptoListProps> = ({
                           )}
                         </div>
                         <div className="text-xs text-slate-500 uppercase font-mono">
-                          {coin.symbol}/{isEquity ? currencyCode : "USDT"}
+                          {coin.symbol}/{coin.symbol === "CRYPTO-INDEX" ? "PKT" : isEquity ? currencyCode : "USDT"}
                         </div>
                       </div>
                     </div>

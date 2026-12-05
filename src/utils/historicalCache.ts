@@ -1,3 +1,5 @@
+import type { AssetType } from "../types";
+
 export interface HistoricalApiResponse {
   success: boolean;
   prices?: number[];
@@ -18,7 +20,7 @@ const inFlightRequests = new Map<string, Promise<HistoricalApiResponse>>();
 export async function fetchHistoricalCached(
   symbol: string,
   interval: string,
-  assetType: "crypto" | "gpw" = "crypto"
+  assetType: AssetType = "crypto"
 ): Promise<HistoricalApiResponse> {
   const key = `${symbol.toUpperCase()}_${interval}_${assetType}`;
   const now = Date.now();

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { CryptoData } from "../types";
 import { Play, TrendingUp, TrendingDown, Clock, AlertTriangle, CheckCircle, RefreshCw } from "lucide-react";
+import { getAssetCurrencyFormat } from "../utils/assetFormat";
 
 interface BacktestTrigger {
   date: string;
@@ -89,8 +90,8 @@ const BacktesterWidgetComponent: React.FC<BacktesterWidgetProps> = ({ selectedCo
     }
   };
 
-  const isGpw = selectedCoin?.assetType === "gpw";
-  const currencySign = isGpw ? " zł" : " $";
+  const fmt = selectedCoin ? getAssetCurrencyFormat(selectedCoin, selectedCoin.assetType || "crypto") : { prefix: "$", suffix: "", code: "USD" };
+  const currencySign = fmt.suffix || ` ${fmt.prefix || "$"}`;
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-2xl relative">

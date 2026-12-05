@@ -36,5 +36,13 @@ export function getAssetCurrencyFormat(
     };
   }
 
+  const upper = symbol.toUpperCase();
+  const isCryptoIndex =
+    upper === "CRYPTO-INDEX" ||
+    (assetType === "crypto" && typeof assetOrSymbol !== "string" && assetOrSymbol.indexCategory === "index");
+  if (isCryptoIndex) {
+    return { prefix: "", suffix: " pkt", code: "USD" };
+  }
+
   return { prefix: "$", suffix: "", code: "USD" };
 }

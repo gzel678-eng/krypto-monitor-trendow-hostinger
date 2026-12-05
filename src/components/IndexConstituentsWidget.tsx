@@ -25,9 +25,14 @@ export const IndexConstituentsWidget: React.FC<IndexConstituentsWidgetProps> = (
   const indexDesc = getIndexDescription(selectedIndex.symbol);
   
   // Filter companies that belong to the current index
+  const CRYPTO_BASKET_SYMBOLS = new Set(["BTC", "ETH", "SOL", "ADA", "DOT", "UNI", "AAVE", "MKR", "LDO", "DOGE"]);
   const constituents = gpwAssets.filter((coin) => {
     // Exclude indices themselves
     if (coin.indexCategory === "index") return false;
+
+    if (category === "crypto-index") {
+      return CRYPTO_BASKET_SYMBOLS.has(coin.symbol.toUpperCase());
+    }
     
     // WIG contains all GPW companies; EUROSTOXX50 shows all EU companies
     if (category === "wig" || category === "eurostoxx50") return true;
@@ -156,7 +161,7 @@ export const IndexConstituentsWidget: React.FC<IndexConstituentsWidgetProps> = (
                   }`}
                 >
                   <div className="flex justify-between items-start">
-                    <AssetIcon symbol={coin.symbol} name={coin.name} size="sm" isSelected={isSelected} isGpw={true} />
+                    <AssetIcon symbol={coin.symbol} name={coin.name} size="sm" isSelected={isSelected} isGpw={coin.assetType !== "crypto"} />
                     <span className="text-xs font-mono font-semibold text-slate-100">
                       {(() => {
                         const fmt = getAssetCurrencyFormat(coin, coin.assetType || "gpw");

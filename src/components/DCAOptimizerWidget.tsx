@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { CryptoData } from "../types";
 import { Sliders, Sparkles, TrendingUp, Info, Maximize2, Minimize2 } from "lucide-react";
 import { simulateDca } from "../utils/dcaSimulation";
+import { getAssetCurrencyFormat } from "../utils/assetFormat";
 
 interface DCAOptimizerProps {
   selectedCoin: CryptoData | null;
@@ -72,8 +73,8 @@ export const DCAOptimizerWidget: React.FC<DCAOptimizerProps> = ({
     localStorage.setItem("dcaOptimizerSettings", JSON.stringify(settings));
   }, [settings]);
 
-  const isGpw = selectedCoin?.assetType === "gpw";
-  const currencySym = isGpw ? "zł" : "$";
+  const fmt = selectedCoin ? getAssetCurrencyFormat(selectedCoin, selectedCoin.assetType || "crypto") : { prefix: "$", suffix: "", code: "USD" };
+  const currencySym = fmt.suffix.trim() || fmt.prefix || "$";
 
   // Translate time-based selection to candle index offset based on activeInterval
   const frequency = useMemo(() => {

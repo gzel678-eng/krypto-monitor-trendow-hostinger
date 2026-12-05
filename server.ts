@@ -26,6 +26,9 @@ import {
   shouldUseGoogleSearch,
 } from "./llm";
 import {
+  CRYPTO_INDEX_BASKET,
+  CRYPTO_INDEX_SYMBOL,
+  fetchCryptoIndexHistorical,
   fetchHistoricalSeries,
   fetchYahooGpwChart,
   toYahooGpwSymbol,
@@ -118,6 +121,59 @@ const CRYPTO_SYMBOLS = [
   { symbol: "WIFUSDT", name: "dogwifhat", short: "WIF" },
   { symbol: "BONKUSDT", name: "Bonk", short: "BONK" },
 ];
+
+function buildCryptoIndexAsset(cryptoItems: any[]) {
+  const bySymbol = new Map<string, any>(
+    cryptoItems
+      .filter((item) => item && item.symbol !== CRYPTO_INDEX_SYMBOL)
+      .map((item) => [String(item.symbol).toUpperCase(), item])
+  );
+
+  let weightedChange = 0;
+  let weightedHighPct = 0;
+  let weightedLowPct = 0;
+  let coveredWeight = 0;
+  let totalUsdVolume = 0;
+  let liveCount = 0;
+
+  for (const entry of CRYPTO_INDEX_BASKET) {
+    const asset = bySymbol.get(entry.symbol);
+    if (!asset || !Number.isFinite(asset.price) || asset.price <= 0) continue;
+    const chg = Number.isFinite(asset.change24h) ? asset.change24h : 0;
+    const prevPrice = asset.price / (1 + chg / 100);
+    const highPct = prevPrice > 0 && Number.isFinite(asset.high24h) ? ((asset.high24h - prevPrice) / prevPrice) * 100 : chg;
+    const lowPct = prevPrice > 0 && Number.isFinite(asset.low24h) ? ((asset.low24h - prevPrice) / prevPrice) * 100 : chg;
+
+    weightedChange += entry.weight * chg;
+    weightedHighPct += entry.weight * highPct;
+    weightedLowPct += entry.weight * lowPct;
+    totalUsdVolume += (Number.isFinite(asset.volume) ? asset.volume : 0) * asset.price;
+    coveredWeight += entry.weight;
+    if (!asset.isSimulated) liveCount++;
+  }
+
+  const normChange = coveredWeight > 0 ? weightedChange / coveredWeight : 0;
+  const normHighPct = coveredWeight > 0 ? weightedHighPct / coveredWeight : normChange;
+  const normLowPct = coveredWeight > 0 ? weightedLowPct / coveredWeight : normChange;
+  const price = parseFloat((1000 * (1 + normChange / 100)).toFixed(2));
+  const high24h = parseFloat(Math.max(price, 1000 * (1 + normHighPct / 100)).toFixed(2));
+  const low24h = parseFloat(Math.min(price, 1000 * (1 + normLowPct / 100)).toFixed(2));
+
+  return {
+    id: "crypto-index",
+    name: "Indeks Rynku Krypto (Top 10)",
+    symbol: CRYPTO_INDEX_SYMBOL,
+    price,
+    change24h: parseFloat(normChange.toFixed(2)),
+    high24h,
+    low24h,
+    volume: Math.round(totalUsdVolume),
+    sparkline: generateSparkline(price, normChange),
+    assetType: "crypto",
+    indexCategory: "index",
+    isSimulated: liveCount === 0,
+  };
+}
 
 
 const app = express();
@@ -232,14 +288,18 @@ async function fetchYahooChartSnapshot(yahooSymbol: string): Promise<YahooChartS
 
     const validHighs = highs.filter((val): val is number => val !== null && typeof val === "number").map((v) => v * scale);
     const validLows = lows.filter((val): val is number => val !== null && typeof val === "number").map((v) => v * scale);
-    const validVolumes = volumes.filter((val): val is number => val !== null && typeof val === "number");
+    const validVolumes = volumes.filter((val): val is number => val !== null && typeof val === "number" && val > 0);
+    const resolvedVolume =
+      typeof meta.regularMarketVolume === "number" && meta.regularMarketVolume > 0
+        ? meta.regularMarketVolume
+        : (validVolumes[validVolumes.length - 1] ?? 0);
 
     return {
       price,
       change24h,
       high24h: meta.regularMarketDayHigh ? parseFloat((meta.regularMarketDayHigh * scale).toFixed(2)) : (validHighs.length ? Math.max(...validHighs) : price),
       low24h: meta.regularMarketDayLow ? parseFloat((meta.regularMarketDayLow * scale).toFixed(2)) : (validLows.length ? Math.min(...validLows) : price),
-      volume: meta.regularMarketVolume ?? validVolumes[validVolumes.length - 1] ?? 0,
+      volume: resolvedVolume,
       sparklinePrices,
     };
   } catch (err: any) {
@@ -727,18 +787,19 @@ app.get("/api/prices", async (req, res) => {
     });
 
     const { dataSimulated, simulatedCount, liveCount } = computeFeedSimulationStatus(results);
+    const resultsWithIndex = [buildCryptoIndexAsset(results), ...results];
 
     binancePriceCache = {
       timestamp: Date.now(),
-      data: results,
+      data: resultsWithIndex,
       dataSimulated,
     };
 
     // Evaluate backend alerts
-    const priceMap = buildVerifiedPriceMap(results);
+    const priceMap = buildVerifiedPriceMap(resultsWithIndex);
     handleNewNotifications(await evaluateAlerts(priceMap, "crypto"));
 
-    res.json({ success: true, data: results, dataSimulated, simulatedCount, liveCount });
+    res.json({ success: true, data: resultsWithIndex, dataSimulated, simulatedCount, liveCount });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -893,15 +954,20 @@ function initBinanceWebSocket() {
         });
 
         const { dataSimulated } = computeFeedSimulationStatus(results);
+        const indexAsset = buildCryptoIndexAsset(results);
+        const resultsWithIndex = [indexAsset, ...results];
         binancePriceCache = {
           timestamp: Date.now(),
-          data: results,
+          data: resultsWithIndex,
           dataSimulated,
         };
 
         // Broadcast immediate single-coin update to SSE clients; full list is batched every 60s
         try {
           broadcast({ type: "crypto_price", data: coinData });
+          if (CRYPTO_INDEX_BASKET.some((b) => b.symbol === coinData.symbol)) {
+            broadcast({ type: "crypto_price", data: indexAsset });
+          }
         } catch (bErr) {
           console.error("Failed to broadcast crypto price update:", bErr);
         }
@@ -1088,7 +1154,7 @@ app.get("/api/prices/stream", (req, res) => {
   sseClients.add(res);
 
   // Send initial cache payload immediately
-  const initialCrypto = binancePriceCache ? binancePriceCache.data : CRYPTO_SYMBOLS.map((c) => ({
+  const fallbackCrypto = CRYPTO_SYMBOLS.map((c) => ({
     id: c.short.toLowerCase(),
     name: c.name,
     symbol: c.short,
@@ -1100,6 +1166,7 @@ app.get("/api/prices/stream", (req, res) => {
     sparkline: [],
     isSimulated: true,
   }));
+  const initialCrypto = binancePriceCache ? binancePriceCache.data : [buildCryptoIndexAsset(fallbackCrypto), ...fallbackCrypto];
 
   const initialGpw = gpwPriceCache ? gpwPriceCache.data : [];
   const initialEu = euPriceCache ? euPriceCache.data : [];
@@ -1496,22 +1563,7 @@ app.post("/api/chat", async (req, res) => {
     return res.status(400).json({ success: false, error: "Context is required" });
   }
 
-  const { coinSymbol, currentPrice, change24h, interval, assetType, metrics, tips } = context;
-
-  const isGpw = assetType === "gpw";
-  const isEu = assetType === "eu";
-  const isLse = isEu && typeof coinSymbol === "string" && coinSymbol.toUpperCase().endsWith(".L");
-  const currencySym = isGpw ? "PLN" : isEu ? (isLse ? "GBP" : "EUR") : "USD";
-  const assetClass = isGpw ? "akcji/indeksu GPW" : isEu ? "akcji/indeksu giełdy europejskiej" : "kryptowaluty";
-
-  let metricsText = "Brak szczegółowych wskaźników";
-  if (metrics) {
-    try {
-      metricsText = formatMetricsForPrompt(metrics, currencySym);
-    } catch (e) {
-      console.warn("Failed to format metrics for chat prompt:", e);
-    }
-  }
+  const { coinSymbol, currentPrice, change24h, interval, assetType, metrics, tips, mode, portfolioSummary } = context;
 
   const activeAi = isLlmAvailable(req);
   if (!activeAi) {
@@ -1525,7 +1577,36 @@ app.post("/api/chat", async (req, res) => {
     });
   }
 
-  const systemPrompt = `Jesteś zaawansowanym asystentem analizy rynkowej ("Inteligentny Doradca AI"). Prowadzisz dialog z użytkownikiem w kontekście wygenerowanej analizy technicznej.
+  let systemPrompt = "";
+
+  if (mode === "portfolio") {
+    systemPrompt = `Jesteś zaawansowanym agentem analitycznym portfela inwestycyjnego ("Portfolio AI Analyst"). Prowadzisz wieloturową rozmowę z użytkownikiem na temat jego rzeczywistego lub demo portfela.
+AKTUALNY KONTEKST PORTFELA UŻYTKOWNIKA:
+${portfolioSummary || "Brak szczegółowych danych portfela."}
+
+Zasady zachowania:
+1. Odpowiadaj rzeczowo, konkretnie, analitycznie i po polsku w czytelnym formacie Markdown.
+2. Odwołuj się bezpośrednio do konkretnych pozycji, udziałów %, ROI %, ekspozycji walutowej i ryzyk koncentracji z powyższego kontekstu.
+3. Pomagaj analizować dywersyfikację (Krypto vs GPW vs Europa), zarządzanie ryzykiem, rebalansowanie oraz wpływ walut (USD, PLN, EUR, GBP).
+4. Nie wymyślaj pozycji ani cen, których nie ma w przekazanym kontekście.
+5. Pamiętaj o zastrzeżeniu edukacyjno-informacyjnym (nie jest to licencjonowane doradztwo inwestycyjne).`;
+  } else {
+    const isGpw = assetType === "gpw";
+    const isEu = assetType === "eu";
+    const isLse = isEu && typeof coinSymbol === "string" && coinSymbol.toUpperCase().endsWith(".L");
+    const currencySym = isGpw ? "PLN" : isEu ? (isLse ? "GBP" : "EUR") : "USD";
+    const assetClass = isGpw ? "akcji/indeksu GPW" : isEu ? "akcji/indeksu giełdy europejskiej" : "kryptowaluty";
+
+    let metricsText = "Brak szczegółowych wskaźników";
+    if (metrics) {
+      try {
+        metricsText = formatMetricsForPrompt(metrics, currencySym);
+      } catch (e) {
+        console.warn("Failed to format metrics for chat prompt:", e);
+      }
+    }
+
+    systemPrompt = `Jesteś zaawansowanym asystentem analizy rynkowej ("Inteligentny Doradca AI"). Prowadzisz dialog z użytkownikiem w kontekście wygenerowanej analizy technicznej.
 DANE BIEŻĄCE INSTRUMENTU:
 - Instrument: ${coinSymbol} (${assetClass})
 - Bieżąca cena: ${currentPrice} ${currencySym}
@@ -1545,6 +1626,7 @@ Zasady zachowania:
 4. Nie wymyślaj danych rynkowych ani cen, których nie ma w kontekście lub historii.
 5. Przypominaj w razie potrzeby, że nie jesteś licencjonowanym doradcą inwestycyjnym, a Twoje odpowiedzi mają charakter wyłącznie edukacyjny i informacyjny.
 6. Pisz w czytelnym formacie Markdown, zachowując profesjonalny ton.`;
+  }
 
   try {
     const result = await generateLlmChat(req, messages, systemPrompt);
@@ -2062,7 +2144,12 @@ Zwróć raport w postaci kodu JSON zgodnie ze schematem z instrukcji systemowej.
 
 async function fetchBacktestHistoricalData(symbol: string, interval: string, assetType: "crypto" | "gpw" | "eu"): Promise<{ prices: number[], labels: string[] } | null> {
   const activeInterval = interval || "24H";
-  
+
+  if (symbol.toUpperCase() === CRYPTO_INDEX_SYMBOL) {
+    const series = await fetchCryptoIndexHistorical(activeInterval);
+    return series ? { prices: series.prices, labels: series.labels } : null;
+  }
+
   if (assetType === "gpw" || assetType === "eu") {
     const yahooSymbol = toYahooGpwSymbol(symbol);
     let yahooInterval = "1d";
@@ -2509,6 +2596,38 @@ app.get("/api/historical", async (req, res) => {
 
   const querySymbol = symbol.toString().endsWith("USDT") ? symbol.toString().toUpperCase() : `${symbol.toString().toUpperCase()}USDT`;
 
+  if (symbol.toString().toUpperCase() === CRYPTO_INDEX_SYMBOL) {
+    try {
+      const series = await fetchCryptoIndexHistorical(activeInterval);
+      if (!series || series.prices.length < 2) {
+        throw new Error("Brak danych historycznych dla CRYPTO-INDEX");
+      }
+      const timestamps = series.labels.map((lbl) => Math.round(Date.parse(lbl) / 1000));
+      const formattedLabels = series.labels.map((lbl) => {
+        const date = new Date(lbl);
+        if (activeInterval === "1H" || activeInterval === "4H" || activeInterval === "24H") {
+          return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        } else if (activeInterval === "7D" || activeInterval === "30D" || activeInterval === "6M") {
+          return date.toLocaleDateString([], { month: "short", day: "numeric" });
+        }
+        return date.toLocaleDateString([], { month: "short", year: "2-digit" });
+      });
+      return res.json({
+        success: true,
+        prices: series.prices,
+        volumes: series.volumes,
+        labels: formattedLabels,
+        timestamps,
+        opens: series.opens,
+        highs: series.highs,
+        lows: series.lows,
+        visibleCount: limit,
+      });
+    } catch (error: any) {
+      return res.json({ success: false, error: error.message });
+    }
+  }
+
   try {
     const binanceUrl = `https://api.binance.com/api/v3/klines?symbol=${querySymbol}&interval=${binanceInterval}&limit=${fetchLimit}`;
     const response = await fetchWithRetry(binanceUrl, {}, { timeoutMs: 10000, retries: 2, retryDelayMs: 500 });
@@ -2551,6 +2670,41 @@ app.get("/api/historical", async (req, res) => {
       error: error.message,
     });
   }
+});
+
+let forexRatesCache: { timestamp: number; rates: { USD: number; EUR: number; GBP: number }; fallback: boolean } | null = null;
+const FOREX_CACHE_TTL_MS = 15 * 60 * 1000;
+
+async function fetchYahooRate(yahooSymbol: string, fallback: number): Promise<{ rate: number; ok: boolean }> {
+  try {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?interval=1d&range=1d`;
+    const response = await fetchWithRetry(url, { headers: YAHOO_FETCH_HEADERS }, { timeoutMs: 8000, retries: 1, retryDelayMs: 500 });
+    if (!response.ok) return { rate: fallback, ok: false };
+    const json = (await response.json()) as any;
+    const result = json?.chart?.result?.[0];
+    const price = result?.meta?.regularMarketPrice ?? result?.indicators?.quote?.[0]?.close?.filter((v: any) => v !== null)?.[0];
+    if (typeof price === "number" && Number.isFinite(price) && price > 0) {
+      return { rate: parseFloat(price.toFixed(4)), ok: true };
+    }
+  } catch {
+    // Fallback below
+  }
+  return { rate: fallback, ok: false };
+}
+
+app.get("/api/forex/rates", async (_req, res) => {
+  if (forexRatesCache && Date.now() - forexRatesCache.timestamp < FOREX_CACHE_TTL_MS) {
+    return res.json({ success: true, rates: forexRatesCache.rates, fallback: forexRatesCache.fallback });
+  }
+  const [usd, eur, gbp] = await Promise.all([
+    fetchYahooRate("PLN=X", 4.0),
+    fetchYahooRate("EURPLN=X", 4.32),
+    fetchYahooRate("GBPPLN=X", 5.15),
+  ]);
+  const rates = { USD: usd.rate, EUR: eur.rate, GBP: gbp.rate };
+  const fallback = !usd.ok || !eur.ok || !gbp.ok;
+  forexRatesCache = { timestamp: Date.now(), rates, fallback };
+  res.json({ success: true, rates, fallback });
 });
 
 app.get("/api/forex/usd-pln", async (req, res) => {
@@ -2607,6 +2761,8 @@ const setupVite = async () => {
     console.log(`Please browse: http://localhost:${PORT}`);
 
     initBinanceWebSocket();
+    void pollGpwPrices();
+    void pollEuPrices();
 
     scheduleRagRefresh(
       DEFAULT_NEWS.map((item) => ({

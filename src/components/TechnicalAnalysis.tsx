@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from "react";
-import { createChart, CandlestickSeries, LineSeries, HistogramSeries } from "lightweight-charts";
+import { createChart, CandlestickSeries, LineSeries, AreaSeries, HistogramSeries, PriceScaleMode } from "lightweight-charts";
 import ReactMarkdown from "react-markdown";
 import { CryptoData, PortfolioCoin } from "../types";
-import { Brain, Sparkles, ShieldCheck, AlertCircle, Loader2, Calendar, Clock, RotateCcw, HelpCircle, Plus, Trash2, MessageSquare } from "lucide-react";
+import { Brain, Sparkles, ShieldCheck, AlertCircle, Loader2, Calendar, Clock, RotateCcw, HelpCircle, Plus, Trash2, MessageSquare, ZoomIn, ZoomOut, Maximize2, Camera, Maximize, Minimize, Crosshair } from "lucide-react";
 import { AnalysisChatModal } from "./AnalysisChatModal";
 import { AssetIcon } from "./AssetIcon";
 import { fetchHistoricalCached } from "../utils/historicalCache";
 import { THEME_CHANGE_EVENT, getThemeDefinition, type ThemeDefinition } from "../utils/themes";
+import { getAssetCurrencyFormat } from "../utils/assetFormat";
+import { toHeikinAshi, alignCompareSeries } from "../utils/chartHelpers";
 
 import {
   calculateEMA,
@@ -104,8 +106,42 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
   const [newCustomPrice, setNewCustomPrice] = useState<string>("");
   const [newCustomPriceColor, setNewCustomPriceColor] = useState<string>("#ef4444");
 
+  const chartWrapperRef = React.useRef<HTMLDivElement>(null);
   const chartContainerRef = React.useRef<HTMLDivElement>(null);
   const chartRef = React.useRef<any>(null);
+  const mainSeriesRef = React.useRef<any>(null);
+  const ema20SeriesRef = React.useRef<any>(null);
+  const sma50SeriesRef = React.useRef<any>(null);
+  const ema200SeriesRef = React.useRef<any>(null);
+  const bbSeriesRefs = React.useRef<any[]>([]);
+  const lastBarRef = React.useRef<{ time: number; open: number; high: number; low: number; close: number } | null>(null);
+  const savedLogicalRangeRef = React.useRef<{ from: number; to: number } | null>(null);
+  const lastChartKeyRef = React.useRef<string>("");
+
+  const [chartType, setChartType] = useState<"candles" | "heikin" | "line" | "area">("candles");
+  const [scaleMode, setScaleMode] = useState<"normal" | "log" | "percentage">("normal");
+  const [showAxisLabels, setShowAxisLabels] = useState<boolean>(false);
+  const [isDrawingSR, setIsDrawingSR] = useState<boolean>(false);
+  const isDrawingSRRef = React.useRef<boolean>(false);
+  useEffect(() => { isDrawingSRRef.current = isDrawingSR; }, [isDrawingSR]);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [compareSymbol, setCompareSymbol] = useState<string>("");
+  const [compareSeriesData, setCompareSeriesData] = useState<Array<{ time: number; value: number }>>([]);
+  const [crosshairInfo, setCrosshairInfo] = useState<{
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+    changePct: number;
+    ema20?: number;
+    sma50?: number;
+    ema200?: number;
+    rsi?: number;
+    macd?: number;
+    compareVal?: number;
+  } | null>(null);
 
   // Custom caching table to guard against 429 Quota Exceeded and provide blazing-fast tab toggles
   // Format: { [symbol_interval]: full_response_object }
@@ -325,7 +361,7 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
         const data = await fetchHistoricalCached(
           selectedCoin.symbol,
           activeInterval,
-          (selectedCoin.assetType as "crypto" | "gpw") || "crypto"
+          selectedCoin.assetType || "crypto"
         );
         if (isMounted) {
           if (data.success && data.prices && data.prices.length >= 2) {
@@ -480,11 +516,109 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
   const hasMacdPane = prices.length > 1 && showMACD && macdData.macdLine.length > 0;
   const chartTotalHeight = 230 + (hasRsiPane ? 95 : 0) + (hasMacdPane ? 95 : 0);
 
+  const handleZoomChart = (factor: number) => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const ts = chart.timeScale();
+    const range = ts.getVisibleLogicalRange();
+    if (!range) return;
+    const span = range.to - range.from;
+    const center = (range.from + range.to) / 2;
+    const nextSpan = Math.max(5, span * factor);
+    const nextRange = { from: center - nextSpan / 2, to: center + nextSpan / 2 };
+    savedLogicalRangeRef.current = nextRange;
+    ts.setVisibleLogicalRange(nextRange);
+  };
+
+  const handleFitChart = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    savedLogicalRangeRef.current = null;
+    chart.timeScale().fitContent();
+  };
+
+  const handleToggleFullscreen = async () => {
+    const el = chartWrapperRef.current;
+    if (!el) return;
+    try {
+      if (!document.fullscreenElement) {
+        await el.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen restrictions
+    }
+  };
+
+  const handleTakeScreenshot = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    try {
+      const canvas = chart.takeScreenshot(true, false);
+      const url = canvas.toDataURL("image/png");
+      const link = document.createElement("a");
+      link.download = `${selectedCoin?.symbol || "chart"}_${activeInterval}.png`;
+      link.href = url;
+      link.click();
+    } catch {
+      // Ignore canvas export errors
+    }
+  };
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, []);
+
+  useEffect(() => {
+    if (!compareSymbol || chartData.length === 0) {
+      setCompareSeriesData([]);
+      return;
+    }
+    let active = true;
+    const compareType =
+      compareSymbol === "WIG20"
+        ? "gpw"
+        : compareSymbol === "DAX" || compareSymbol === "FTSE100"
+          ? "eu"
+          : "crypto";
+    fetchHistoricalCached(compareSymbol, activeInterval, compareType)
+      .then((res) => {
+        if (!active) return;
+        if (res.success && res.prices && res.timestamps && res.prices.length > 1) {
+          setCompareSeriesData(alignCompareSeries(chartData, res.timestamps, res.prices));
+        } else {
+          setCompareSeriesData([]);
+        }
+      })
+      .catch(() => {
+        if (active) setCompareSeriesData([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [compareSymbol, activeInterval, chartData]);
+
   useEffect(() => {
     const container = chartContainerRef.current;
     if (!container || chartData.length === 0) return;
 
+    const chartKey = `${selectedCoin?.symbol || ""}_${activeInterval}`;
+    const isSameChartContext = lastChartKeyRef.current === chartKey;
+    if (!isSameChartContext) {
+      savedLogicalRangeRef.current = null;
+      lastChartKeyRef.current = chartKey;
+    }
+
     if (chartRef.current) {
+      if (isSameChartContext) {
+        const currentRange = chartRef.current.timeScale().getVisibleLogicalRange();
+        if (currentRange) savedLogicalRangeRef.current = currentRange;
+      }
       chartRef.current.remove();
       chartRef.current = null;
     }
@@ -500,10 +634,20 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
             ? { type: "price" as const, precision: 4, minMove: 0.0001 }
             : { type: "price" as const, precision: 2, minMove: 0.01 };
 
+    const effectiveScaleMode =
+      compareSymbol && compareSeriesData.length > 1
+        ? PriceScaleMode.Percentage
+        : scaleMode === "log"
+          ? PriceScaleMode.Logarithmic
+          : scaleMode === "percentage"
+            ? PriceScaleMode.Percentage
+            : PriceScaleMode.Normal;
+
+    const effectiveHeight = isFullscreen ? Math.max(chartTotalHeight, window.innerHeight - 160) : chartTotalHeight;
     const themeChart = getThemeDefinition().chart;
     const chart = createChart(container, {
       width: container.clientWidth || 800,
-      height: chartTotalHeight,
+      height: effectiveHeight,
       layout: {
         background: { color: themeChart.background },
         textColor: themeChart.textColor,
@@ -521,102 +665,184 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
         timeVisible: true,
         secondsVisible: false,
         borderVisible: false,
+        rightOffset: 4,
+        minBarSpacing: 2,
       },
       rightPriceScale: {
         borderVisible: false,
+        mode: effectiveScaleMode,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        mouseWheel: true,
+        pinch: true,
+        axisPressedMouseMove: {
+          time: true,
+          price: true,
+        },
       },
     });
 
     chartRef.current = chart;
 
-    const candlestickSeries = chart.addSeries(CandlestickSeries, {
-      upColor: "#10b981",
-      downColor: "#ef4444",
-      borderDownColor: "#ef4444",
-      borderUpColor: "#10b981",
-      wickDownColor: "#ef4444",
-      wickUpColor: "#10b981",
-      priceFormat,
-    });
+    const displayBars = chartType === "heikin" ? toHeikinAshi(chartData) : chartData;
+    let candlestickSeries: any;
 
-    candlestickSeries.setData(chartData.map((d) => ({
-      time: d.time as any,
-      open: d.open,
-      high: d.high,
-      low: d.low,
-      close: d.close,
-    })));
+    if (chartType === "line") {
+      candlestickSeries = chart.addSeries(LineSeries, {
+        color: "#38bdf8",
+        lineWidth: 2,
+        priceFormat,
+      });
+      candlestickSeries.setData(displayBars.map((d) => ({ time: d.time as any, value: d.close })));
+    } else if (chartType === "area") {
+      candlestickSeries = chart.addSeries(AreaSeries, {
+        lineColor: "#38bdf8",
+        topColor: "rgba(56, 189, 248, 0.28)",
+        bottomColor: "rgba(56, 189, 248, 0.0)",
+        lineWidth: 2,
+        priceFormat,
+      });
+      candlestickSeries.setData(displayBars.map((d) => ({ time: d.time as any, value: d.close })));
+    } else {
+      candlestickSeries = chart.addSeries(CandlestickSeries, {
+        upColor: "#10b981",
+        downColor: "#ef4444",
+        borderDownColor: "#ef4444",
+        borderUpColor: "#10b981",
+        wickDownColor: "#ef4444",
+        wickUpColor: "#10b981",
+        priceFormat,
+      });
+      candlestickSeries.setData(displayBars.map((d) => ({
+        time: d.time as any,
+        open: d.open,
+        high: d.high,
+        low: d.low,
+        close: d.close,
+      })));
+    }
 
-    // Render EMA 20
-    if (showEMA20 && ema20.length > 0 && ema20.some(v => v > 0)) {
+    mainSeriesRef.current = candlestickSeries;
+    const lastBar = displayBars[displayBars.length - 1];
+    lastBarRef.current = lastBar
+      ? { time: lastBar.time, open: lastBar.open, high: lastBar.high, low: lastBar.low, close: lastBar.close }
+      : null;
+
+    // Compare benchmark overlay
+    if (compareSymbol && compareSeriesData.length > 1) {
+      const compareLineSeries = chart.addSeries(LineSeries, {
+        color: "#38bdf8",
+        lineWidth: 2,
+        lineStyle: 0,
+        title: compareSymbol,
+        lastValueVisible: true,
+        priceLineVisible: false,
+      });
+      compareLineSeries.setData(compareSeriesData.map((p) => ({ time: p.time as any, value: p.value })));
+    }
+
+    // Render EMA 20 (non-destructive visibility toggle)
+    ema20SeriesRef.current = null;
+    if (ema20.length > 0 && ema20.some(v => v > 0)) {
       const ema20Series = chart.addSeries(LineSeries, {
         color: "#facc15",
         lineWidth: 1,
         title: "EMA 20",
         priceFormat,
+        visible: showEMA20,
+        lastValueVisible: showAxisLabels,
+        priceLineVisible: showAxisLabels,
       });
       const ema20Data = chartData.map((d, idx) => ({
         time: d.time as any,
         value: ema20[idx] || d.close,
       })).filter(v => v.value > 0);
       ema20Series.setData(ema20Data);
+      ema20SeriesRef.current = ema20Series;
     }
 
-    // Render SMA 50
-    if (showSMA50 && sma50.length > 0 && sma50.some(v => v > 0)) {
+    // Render SMA 50 (non-destructive visibility toggle)
+    sma50SeriesRef.current = null;
+    if (sma50.length > 0 && sma50.some(v => v > 0)) {
       const sma50Series = chart.addSeries(LineSeries, {
         color: "#f97316",
         lineWidth: 1,
         title: "SMA 50",
         priceFormat,
+        visible: showSMA50,
+        lastValueVisible: showAxisLabels,
+        priceLineVisible: showAxisLabels,
       });
       const sma50Data = chartData.map((d, idx) => ({
         time: d.time as any,
         value: sma50[idx] || d.close,
       })).filter(v => v.value > 0);
       sma50Series.setData(sma50Data);
+      sma50SeriesRef.current = sma50Series;
     }
 
-    // Render EMA 200
-    if (showEMA200 && ema200.length > 0 && ema200.some(v => v > 0)) {
+    // Render EMA 200 (non-destructive visibility toggle)
+    ema200SeriesRef.current = null;
+    if (ema200.length > 0 && ema200.some(v => v > 0)) {
       const ema200Series = chart.addSeries(LineSeries, {
         color: "#d946ef",
         lineWidth: 2,
         title: "EMA 200",
         priceFormat,
+        visible: showEMA200,
+        lastValueVisible: showAxisLabels,
+        priceLineVisible: showAxisLabels,
       });
       const ema200Data = chartData.map((d, idx) => ({
         time: d.time as any,
         value: ema200[idx] || d.close,
       })).filter(v => v.value > 0);
       ema200Series.setData(ema200Data);
+      ema200SeriesRef.current = ema200Series;
     }
 
-    // Render Bollinger Bands (BB)
-    if (showBB && bbData.middle.length > 0) {
+    // Render Bollinger Bands (BB) (non-destructive visibility toggle)
+    bbSeriesRefs.current = [];
+    if (bbData.middle.length > 0) {
       const bbUpperSeries = chart.addSeries(LineSeries, {
-        color: "rgba(34, 211, 238, 0.4)",
+        color: "rgba(34, 211, 238, 0.45)",
         lineWidth: 1,
         title: "BB Upper",
         priceFormat,
+        visible: showBB,
+        lastValueVisible: showAxisLabels,
+        priceLineVisible: showAxisLabels,
       });
       const bbMiddleSeries = chart.addSeries(LineSeries, {
-        color: "rgba(34, 211, 238, 0.2)",
+        color: "rgba(34, 211, 238, 0.25)",
         lineWidth: 1,
         lineStyle: 1, // dashed
         title: "BB Basis",
         priceFormat,
+        visible: showBB,
+        lastValueVisible: showAxisLabels,
+        priceLineVisible: showAxisLabels,
       });
       const bbLowerSeries = chart.addSeries(LineSeries, {
-        color: "rgba(34, 211, 238, 0.4)",
+        color: "rgba(34, 211, 238, 0.45)",
         lineWidth: 1,
         title: "BB Lower",
         priceFormat,
+        visible: showBB,
+        lastValueVisible: showAxisLabels,
+        priceLineVisible: showAxisLabels,
       });
 
       bbUpperSeries.setData(chartData.map((d, idx) => ({ time: d.time as any, value: bbData.upper[idx] || d.close })));
       bbMiddleSeries.setData(chartData.map((d, idx) => ({ time: d.time as any, value: bbData.middle[idx] || d.close })));
       bbLowerSeries.setData(chartData.map((d, idx) => ({ time: d.time as any, value: bbData.lower[idx] || d.close })));
+      bbSeriesRefs.current = [bbUpperSeries, bbMiddleSeries, bbLowerSeries];
     }
 
     // Apply custom price lines (Support / Resistance)
@@ -727,13 +953,21 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
 
       histSeries.setData(chartData.map((d, idx) => {
         const val = macdData.histogram[idx] || 0;
-        const color = val >= 0 ? "rgba(16, 185, 129, 0.5)" : "rgba(239, 68, 68, 0.5)";
+        const color = val >= 0 ? "rgba(16, 185, 129, 0.55)" : "rgba(239, 68, 68, 0.55)";
         return {
           time: d.time as any,
-          value: Math.abs(val),
+          value: val,
           color,
         };
       }));
+      histSeries.createPriceLine({
+        price: 0,
+        color: "rgba(148, 163, 184, 0.35)",
+        lineWidth: 1,
+        lineStyle: 1,
+        axisLabelVisible: false,
+        title: "",
+      });
     }
 
     // Distribute pane heights cleanly
@@ -747,11 +981,81 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
       panes[2].setStretchFactor(0.22);
     }
 
+    // Restore saved zoom/pan when toggling indicators, or fit content on initial load / coin switch
+    if (savedLogicalRangeRef.current) {
+      chart.timeScale().setVisibleLogicalRange(savedLogicalRangeRef.current);
+    } else {
+      chart.timeScale().fitContent();
+    }
+
+    const handleRangeChange = (range: { from: number; to: number } | null) => {
+      if (range) {
+        savedLogicalRangeRef.current = range;
+      }
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(handleRangeChange);
+
+    const barIndexByTime = new Map<number, number>();
+    displayBars.forEach((b, idx) => barIndexByTime.set(b.time, idx));
+    const compareByTime = new Map<number, number>(compareSeriesData.map((p) => [p.time, p.value]));
+
+    const buildInfoAt = (idx: number) => {
+      const b = displayBars[idx];
+      if (!b) return null;
+      const changePct = b.open > 0 ? ((b.close - b.open) / b.open) * 100 : 0;
+      return {
+        time: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume,
+        changePct,
+        ema20: ema20[idx],
+        sma50: sma50[idx],
+        ema200: ema200[idx],
+        rsi: rsi14[idx],
+        macd: macdData.macdLine[idx],
+        compareVal: compareByTime.get(b.time),
+      };
+    };
+    setCrosshairInfo(buildInfoAt(displayBars.length - 1));
+
+    chart.subscribeCrosshairMove((param: any) => {
+      if (!param || typeof param.time !== "number") {
+        setCrosshairInfo(buildInfoAt(displayBars.length - 1));
+        return;
+      }
+      const idx = barIndexByTime.get(param.time);
+      if (idx !== undefined) {
+        setCrosshairInfo(buildInfoAt(idx));
+      }
+    });
+
+    chart.subscribeClick((param: any) => {
+      if (!isDrawingSRRef.current || !param?.point || !candlestickSeries) return;
+      const clickedPrice = candlestickSeries.coordinateToPrice(param.point.y);
+      if (typeof clickedPrice === "number" && Number.isFinite(clickedPrice) && clickedPrice > 0) {
+        const rounded = parseFloat(clickedPrice.toFixed(clickedPrice < 1 ? 4 : 2));
+        setCustomPriceLines((prev) => [
+          ...prev,
+          {
+            id: `${Date.now()}`,
+            price: rounded,
+            color: newCustomPriceColor,
+            title: `S/R ${rounded}`,
+          },
+        ]);
+        setIsDrawingSR(false);
+      }
+    });
+
     const handleResize = () => {
       if (!container || !chartRef.current) return;
       const width = container.clientWidth;
+      const h = document.fullscreenElement ? Math.max(chartTotalHeight, window.innerHeight - 160) : chartTotalHeight;
       if (width > 0) {
-        chartRef.current.resize(width, chartTotalHeight);
+        chartRef.current.resize(width, h);
       }
     };
 
@@ -781,9 +1085,15 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
     window.addEventListener(THEME_CHANGE_EVENT, handleThemeChange);
 
     return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeChange);
       resizeObserver?.disconnect();
       window.removeEventListener("resize", handleResize);
       window.removeEventListener(THEME_CHANGE_EVENT, handleThemeChange);
+      mainSeriesRef.current = null;
+      ema20SeriesRef.current = null;
+      sma50SeriesRef.current = null;
+      ema200SeriesRef.current = null;
+      bbSeriesRefs.current = [];
       if (chartRef.current) {
         chartRef.current.remove();
         chartRef.current = null;
@@ -794,20 +1104,59 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
     chartTotalHeight,
     hasRsiPane,
     hasMacdPane,
-    selectedCoin?.price,
     ema20,
     sma50,
     ema200,
     rsi14,
     bbData,
     macdData,
-    showEMA20,
-    showSMA50,
-    showEMA200,
-    showBB,
     showMACD,
     customPriceLines,
+    chartType,
+    scaleMode,
+    isFullscreen,
+    compareSymbol,
+    compareSeriesData,
   ]);
+
+  // Stage 3: Non-destructive visibility & axis-label toggles (no chart.remove!)
+  useEffect(() => {
+    ema20SeriesRef.current?.applyOptions({ visible: showEMA20, lastValueVisible: showAxisLabels, priceLineVisible: showAxisLabels });
+    sma50SeriesRef.current?.applyOptions({ visible: showSMA50, lastValueVisible: showAxisLabels, priceLineVisible: showAxisLabels });
+    ema200SeriesRef.current?.applyOptions({ visible: showEMA200, lastValueVisible: showAxisLabels, priceLineVisible: showAxisLabels });
+    bbSeriesRefs.current.forEach((s) =>
+      s?.applyOptions({ visible: showBB, lastValueVisible: showAxisLabels, priceLineVisible: showAxisLabels })
+    );
+  }, [showEMA20, showSMA50, showEMA200, showBB, showAxisLabels]);
+
+  // Stage 3: Live last-candle update via series.update() without recreating chart
+  useEffect(() => {
+    const livePrice = selectedCoin?.price;
+    const series = mainSeriesRef.current;
+    const last = lastBarRef.current;
+    if (!series || !last || !livePrice || !Number.isFinite(livePrice) || livePrice <= 0) return;
+
+    const updatedClose = chartType === "heikin" ? (last.open + last.high + last.low + livePrice) / 4 : livePrice;
+    last.close = updatedClose;
+    last.high = Math.max(last.high, updatedClose);
+    last.low = Math.min(last.low, updatedClose);
+
+    try {
+      if (chartType === "line" || chartType === "area") {
+        series.update({ time: last.time as any, value: updatedClose });
+      } else {
+        series.update({
+          time: last.time as any,
+          open: last.open,
+          high: last.high,
+          low: last.low,
+          close: updatedClose,
+        });
+      }
+    } catch {
+      // Ignore out-of-order updates during chart switch
+    }
+  }, [selectedCoin?.price, chartType]);
 
   // Dynamic state update when coin or perspective interval changes
   useEffect(() => {
@@ -931,9 +1280,14 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
                 size="lg"
               />
               <span className="text-2xl font-bold font-mono text-slate-100 tracking-tight">{selectedCoin.symbol}</span>
-              <span className="text-xs font-mono text-slate-500">{isGpw ? "/ PLN" : "/ USDT"}</span>
+              <span className="text-xs font-mono text-slate-500">
+                / {selectedCoin.symbol === "CRYPTO-INDEX" ? "PKT" : selectedCoin.assetType === "crypto" ? "USDT" : getAssetCurrencyFormat(selectedCoin, selectedCoin.assetType || "crypto").code}
+              </span>
               <span className="text-xs px-2.5 py-1 bg-indigo-500/10 text-indigo-300 rounded-full font-semibold border border-indigo-500/20">
-                Pozycja Spot: {isGpw ? `${selectedCoin.price.toLocaleString(undefined, { minimumFractionDigits: 2 })} zł` : `$${selectedCoin.price.toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
+                {(() => {
+                  const fmt = getAssetCurrencyFormat(selectedCoin, selectedCoin.assetType || "crypto");
+                  return `Pozycja Spot: ${fmt.prefix}${selectedCoin.price.toLocaleString(undefined, { minimumFractionDigits: 2 })}${fmt.suffix}`;
+                })()}
               </span>
             </div>
 
@@ -1026,9 +1380,10 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
                   {changePercentage >= 0 ? "↑ +" : "↓ "}{changePercentage.toFixed(2)}%
                 </span>
                 <span className="text-[10px] text-slate-500 font-mono">
-                  Min-Max: {isGpw
-                    ? `${minPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })} zł - ${maxPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })} zł`
-                    : `$${minPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })} - $${maxPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}`}
+                  {(() => {
+                    const fmt = getAssetCurrencyFormat(selectedCoin, selectedCoin.assetType || "crypto");
+                    return `Min-Max: ${fmt.prefix}${minPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}${fmt.suffix} - ${fmt.prefix}${maxPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}${fmt.suffix}`;
+                  })()}
                 </span>
               </div>
             </div>
@@ -1088,36 +1443,161 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
               </label>
             </div>
 
-            {/* Indicator status badges above unified multi-pane chart */}
-            {(hasRsiPane || hasMacdPane) && (
-              <div className="flex flex-wrap items-center gap-4 text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                {hasRsiPane && (
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-                    RSI (14):{" "}
-                    <strong className={currentRsi >= 70 ? "text-rose-400" : currentRsi <= 30 ? "text-emerald-400" : "text-amber-400"}>
-                      {currentRsi.toFixed(1)}
-                    </strong>
-                    <span className="text-slate-500 text-[9px] font-normal normal-case font-sans">
-                      ({currentRsi >= 70 ? "Wykupienie" : currentRsi <= 30 ? "Wyprzedanie" : "Neutralny"})
-                    </span>
-                  </span>
-                )}
-                {hasMacdPane && (
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse"></span>
-                    MACD (12, 26, 9): <span className="text-slate-300 font-bold">MACD / Sygnał / Histogram</span>
-                  </span>
-                )}
-              </div>
-            )}
+            {/* Indicator status badges + Pro Chart Toolbar (Type, Scale, Compare, Draw S/R, Zoom, PNG, Fullscreen) */}
+            <div ref={chartWrapperRef} className={isFullscreen ? "bg-slate-950 p-4 flex flex-col gap-3 h-screen w-screen" : "space-y-3"}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                {/* Chart Type */}
+                <div className="flex bg-slate-950 border border-slate-800 rounded-lg p-0.5">
+                  {([
+                    { id: "candles", label: "Świece" },
+                    { id: "heikin", label: "Heikin-Ashi" },
+                    { id: "line", label: "Linia" },
+                    { id: "area", label: "Obszar" },
+                  ] as const).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setChartType(t.id)}
+                      className={`px-2 py-1 rounded transition cursor-pointer ${
+                        chartType === t.id ? "bg-slate-800 text-cyan-400 font-bold" : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
 
-            {/* Unified Multi-Pane TradingView Chart (Candles + Volume + RSI + MACD) */}
-            <div
-              ref={chartContainerRef}
-              style={{ height: `${chartTotalHeight}px` }}
-              className="relative w-full bg-slate-950 rounded-lg overflow-hidden border border-slate-900/60"
-            />
+                {/* Price Scale Mode */}
+                <div className="flex bg-slate-950 border border-slate-800 rounded-lg p-0.5">
+                  {([
+                    { id: "normal", label: "Lin" },
+                    { id: "log", label: "Log" },
+                    { id: "percentage", label: "%" },
+                  ] as const).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setScaleMode(m.id)}
+                      disabled={Boolean(compareSymbol)}
+                      className={`px-2 py-1 rounded transition cursor-pointer disabled:opacity-50 ${
+                        (compareSymbol ? "percentage" : scaleMode) === m.id ? "bg-slate-800 text-indigo-400 font-bold" : "text-slate-400 hover:text-slate-200"
+                      }`}
+                      title={`Skala ${m.label}`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Compare Benchmark */}
+                <select
+                  value={compareSymbol}
+                  onChange={(e) => setCompareSymbol(e.target.value)}
+                  className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[10px] font-mono text-slate-300 focus:outline-none focus:border-cyan-500 cursor-pointer"
+                  title="Porównaj z benchmarkiem w skali %"
+                >
+                  <option value="">Porównaj: Brak</option>
+                  <option value="CRYPTO-INDEX">vs CRYPTO-INDEX</option>
+                  <option value="BTC">vs BTC</option>
+                  <option value="WIG20">vs WIG20</option>
+                  <option value="DAX">vs DAX 40</option>
+                  <option value="FTSE100">vs FTSE 100</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[10px] font-mono">
+                <button
+                  type="button"
+                  onClick={() => setIsDrawingSR((prev) => !prev)}
+                  className={`flex items-center gap-1 px-2 py-1 rounded transition cursor-pointer ${
+                    isDrawingSR ? "bg-amber-500/20 text-amber-300 border border-amber-500/50" : "text-slate-300 hover:text-amber-300 hover:bg-slate-800/70"
+                  }`}
+                  title="Kliknij na wykresie, aby postawić poziom wsparcia/oporu"
+                >
+                  <Crosshair className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">{isDrawingSR ? "Kliknij wykres..." : "Rysuj S/R"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAxisLabels((prev) => !prev)}
+                  className={`px-2 py-1 rounded transition cursor-pointer ${
+                    showAxisLabels ? "bg-slate-800 text-cyan-400" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                  title="Pokaż/ukryj etykiety EMA/BB na prawej osi cenowej"
+                >
+                  Oś
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleZoomChart(0.7)}
+                  className="flex items-center gap-1 px-2 py-1 rounded text-slate-300 hover:text-cyan-400 hover:bg-slate-800/70 transition cursor-pointer"
+                  title="Przybliż wykres (scroll w górę)"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleZoomChart(1.4)}
+                  className="flex items-center gap-1 px-2 py-1 rounded text-slate-300 hover:text-cyan-400 hover:bg-slate-800/70 transition cursor-pointer"
+                  title="Oddal wykres (scroll w dół)"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFitChart}
+                  className="flex items-center gap-1 px-2 py-1 rounded text-slate-300 hover:text-emerald-400 hover:bg-slate-800/70 transition cursor-pointer"
+                  title="Dopasuj wszystkie świece do szerokości wykresu"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleTakeScreenshot}
+                  className="flex items-center gap-1 px-2 py-1 rounded text-slate-300 hover:text-cyan-400 hover:bg-slate-800/70 transition cursor-pointer"
+                  title="Pobierz zrzut wykresu jako PNG"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleFullscreen}
+                  className="flex items-center gap-1 px-2 py-1 rounded text-slate-300 hover:text-indigo-400 hover:bg-slate-800/70 transition cursor-pointer"
+                  title={isFullscreen ? "Zamknij pełny ekran" : "Pełny ekran"}
+                >
+                  {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            {/* Unified Multi-Pane TradingView Chart + Floating OHLCV Legend */}
+            <div className={`relative w-full bg-slate-950 rounded-lg overflow-hidden border border-slate-900/60 ${isDrawingSR ? "cursor-crosshair" : ""}`}>
+              {crosshairInfo && (
+                <div className="absolute top-2 left-2.5 z-10 pointer-events-none flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1 rounded-md bg-slate-900/80 backdrop-blur-sm border border-slate-800/80 text-[10px] font-mono">
+                  <span className="text-slate-400 font-bold">{selectedCoin?.symbol}</span>
+                  <span><span className="text-slate-500">O</span> <span className="text-slate-200">{crosshairInfo.open.toLocaleString(undefined, { maximumFractionDigits: 4 })}</span></span>
+                  <span><span className="text-slate-500">H</span> <span className="text-slate-200">{crosshairInfo.high.toLocaleString(undefined, { maximumFractionDigits: 4 })}</span></span>
+                  <span><span className="text-slate-500">L</span> <span className="text-slate-200">{crosshairInfo.low.toLocaleString(undefined, { maximumFractionDigits: 4 })}</span></span>
+                  <span><span className="text-slate-500">C</span> <span className={crosshairInfo.changePct >= 0 ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>{crosshairInfo.close.toLocaleString(undefined, { maximumFractionDigits: 4 })} ({crosshairInfo.changePct >= 0 ? "+" : ""}{crosshairInfo.changePct.toFixed(2)}%)</span></span>
+                  {crosshairInfo.volume > 0 && (
+                    <span><span className="text-slate-500">Vol</span> <span className="text-cyan-300">{crosshairInfo.volume.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span></span>
+                  )}
+                  {showEMA20 && crosshairInfo.ema20 ? <span className="text-yellow-400">EMA20 {crosshairInfo.ema20.toFixed(2)}</span> : null}
+                  {showSMA50 && crosshairInfo.sma50 ? <span className="text-orange-400">SMA50 {crosshairInfo.sma50.toFixed(2)}</span> : null}
+                  {typeof crosshairInfo.rsi === "number" ? <span className="text-amber-400">RSI {crosshairInfo.rsi.toFixed(1)}</span> : null}
+                  {compareSymbol && typeof crosshairInfo.compareVal === "number" ? (
+                    <span className="text-sky-400">{compareSymbol}: {crosshairInfo.compareVal.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+                  ) : null}
+                </div>
+              )}
+              <div
+                ref={chartContainerRef}
+                style={{ height: `${isFullscreen ? Math.max(chartTotalHeight, window.innerHeight - 160) : chartTotalHeight}px` }}
+                className="w-full"
+              />
+            </div>
+            </div>
 
             {/* Panel dodawania linii wsparcia/oporu */}
             <div className="pt-3 border-t border-slate-800/65 space-y-2.5">
@@ -1231,16 +1711,26 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
             <div className="p-4 bg-slate-950/40 border border-slate-800/80 rounded-xl">
               <div className="text-xs text-slate-500 uppercase tracking-wider font-mono">Dzienny Szczyt</div>
               <div className="text-lg font-bold font-mono mt-1 text-slate-200">
-                {isGpw
-                  ? `${selectedCoin.high24h.toLocaleString(undefined, { maximumFractionDigits: 2 })} zł`
-                  : `$${selectedCoin.high24h.toLocaleString(undefined, { maximumFractionDigits: 2 })}`}
+                {(() => {
+                  const fmt = getAssetCurrencyFormat(selectedCoin, selectedCoin.assetType || "crypto");
+                  return `${fmt.prefix}${selectedCoin.high24h.toLocaleString(undefined, { maximumFractionDigits: 2 })}${fmt.suffix}`;
+                })()}
               </div>
             </div>
 
             <div className="p-4 bg-slate-950/40 border border-slate-800/80 rounded-xl">
               <div className="text-xs text-slate-500 uppercase tracking-wider font-mono">Dzienny Wolumen</div>
               <div className="text-lg font-bold font-mono mt-1 text-slate-200">
-                {selectedCoin.volume.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                {selectedCoin.volume > 0 ? (
+                  selectedCoin.volume.toLocaleString(undefined, { maximumFractionDigits: 0 })
+                ) : (
+                  <span
+                    className="text-sm text-slate-400 font-normal"
+                    title="Źródło Yahoo Finance nie udostępnia wolumenu dla tego instrumentu (np. indeksy GPW)"
+                  >
+                    Brak danych
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -1284,9 +1774,12 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
                   </button>
                 </div>
                 <div className="text-base font-bold font-mono mt-1 text-slate-200">
-                  {currentEma > 0
-                    ? (isGpw ? `${currentEma.toLocaleString(undefined, { maximumFractionDigits: 2 })} zł` : `$${currentEma.toLocaleString(undefined, { maximumFractionDigits: 2 })}`)
-                    : "Obliczanie..."}
+                  {(() => {
+                    const fmt = getAssetCurrencyFormat(selectedCoin, selectedCoin.assetType || "crypto");
+                    return currentEma > 0
+                      ? `${fmt.prefix}${currentEma.toLocaleString(undefined, { maximumFractionDigits: 2 })}${fmt.suffix}`
+                      : "Obliczanie...";
+                  })()}
                 </div>
               </div>
 
@@ -1303,8 +1796,15 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
                   </button>
                 </div>
                 <div className="text-2xs font-bold font-mono mt-1.5 text-slate-350 space-y-0.5">
-                  <div><span className="text-emerald-400">S:</span> {isGpw ? `${minPrice.toLocaleString()} zł` : `$${minPrice.toLocaleString()}`}</div>
-                  <div><span className="text-rose-400">R:</span> {isGpw ? `${maxPrice.toLocaleString()} zł` : `$${maxPrice.toLocaleString()}`}</div>
+                  {(() => {
+                    const fmt = getAssetCurrencyFormat(selectedCoin, selectedCoin.assetType || "crypto");
+                    return (
+                      <>
+                        <div><span className="text-emerald-400">S:</span> {fmt.prefix}{minPrice.toLocaleString()}{fmt.suffix}</div>
+                        <div><span className="text-rose-400">R:</span> {fmt.prefix}{maxPrice.toLocaleString()}{fmt.suffix}</div>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1322,7 +1822,18 @@ const TechnicalAnalysisComponent: React.FC<TechnicalAnalysisProps> = ({
                 </div>
                 <div className="text-base font-bold font-mono mt-1 text-slate-200">
                   {(() => {
-                    const avgVol = volumes.reduce((a, b) => a + b, 0) / (volumes.length || 1);
+                    const nonZeroVols = volumes.filter((v) => typeof v === "number" && v > 0);
+                    if (nonZeroVols.length === 0) {
+                      return (
+                        <span
+                          className="text-sm text-slate-400 font-normal"
+                          title="Źródło Yahoo Finance nie udostępnia wolumenu dla tego instrumentu w wybranym interwale"
+                        >
+                          Brak danych
+                        </span>
+                      );
+                    }
+                    const avgVol = nonZeroVols.reduce((a, b) => a + b, 0) / nonZeroVols.length;
                     return avgVol.toLocaleString(undefined, { maximumFractionDigits: 0 });
                   })()}
                 </div>

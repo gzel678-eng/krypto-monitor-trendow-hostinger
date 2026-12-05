@@ -20,10 +20,12 @@ const TechnicalAnalysis = React.lazy(() => import("./components/TechnicalAnalysi
 const MarketNews = React.lazy(() => import("./components/MarketNews").then((m) => ({ default: m.MarketNews })));
 const ExpertConsensusWidget = React.lazy(() => import("./components/ExpertConsensusWidget").then((m) => ({ default: m.ExpertConsensusWidget })));
 import { IndexConstituentsWidget } from "./components/IndexConstituentsWidget";
+import { AlertsSidebar } from "./components/AlertsSidebar";
 import { ThemeSelector } from "./components/ThemeSelector";
 import { applyTheme, getStoredThemeId, type ThemeId } from "./utils/themes";
 const BacktesterWidget = React.lazy(() => import("./components/BacktesterWidget").then((m) => ({ default: m.BacktesterWidget })));
 const InvestorJournal = React.lazy(() => import("./components/InvestorJournal").then((m) => ({ default: m.InvestorJournal })));
+const PortfolioAnalyticsView = React.lazy(() => import("./components/PortfolioAnalyticsView").then((m) => ({ default: m.PortfolioAnalyticsView })));
 import { detectPatterns } from "./utils/patternRecognition";
 const DCAOptimizerWidget = React.lazy(() => import("./components/DCAOptimizerWidget").then((m) => ({ default: m.DCAOptimizerWidget })));
 import {
@@ -96,17 +98,21 @@ export default function App() {
     return (saved === "crypto" || saved === "gpw" || saved === "eu") ? saved : "crypto";
   });
   const [usdPlnRate, setUsdPlnRate] = useState<number>(4.0);
+  const [fxRates, setFxRates] = useState<{ USD: number; EUR: number; GBP: number }>({ USD: 4.0, EUR: 4.32, GBP: 5.15 });
   const [portfolioCurrency, setPortfolioCurrency] = useState<"PLN" | "USD">("PLN");
 
   useEffect(() => {
-    fetch("/api/forex/usd-pln")
+    fetch("/api/forex/rates")
       .then(res => res.json())
       .then(data => {
-        if (data.success && typeof data.rate === "number") {
-          setUsdPlnRate(data.rate);
+        if (data.success && data.rates) {
+          setFxRates(data.rates);
+          if (typeof data.rates.USD === "number") {
+            setUsdPlnRate(data.rates.USD);
+          }
         }
       })
-      .catch(err => console.error("Failed to fetch USD/PLN rate:", err));
+      .catch(err => console.error("Failed to fetch forex rates:", err));
   }, []);
 
   const urlBase64ToUint8Array = (base64String: string) => {
@@ -284,9 +290,9 @@ export default function App() {
   const [chartInterval, setChartInterval] = useState<"1H" | "4H" | "1D" | "1W">("1D");
 
   // Main viewport layout tabs
-  const [activeMainTab, setActiveMainTab] = useState<"dashboard" | "news" | "backtest" | "journal">(() => {
+  const [activeMainTab, setActiveMainTab] = useState<"dashboard" | "news" | "backtest" | "journal" | "portfolio">(() => {
     const saved = localStorage.getItem("activeMainTab");
-    return (saved === "dashboard" || saved === "news" || saved === "backtest" || saved === "journal") ? saved : "dashboard";
+    return (saved === "dashboard" || saved === "news" || saved === "backtest" || saved === "journal" || saved === "portfolio") ? saved : "dashboard";
   });
 
   useEffect(() => {
@@ -1245,22 +1251,26 @@ export default function App() {
     let missingCombinedPrices = 0;
     portfolio.forEach((p) => {
       const isCrypto = (p.assetType || "crypto") === "crypto";
-      const activeList = isCrypto ? coins : (p.assetType === "eu" ? euAssets : gpwAssets);
+      const isEu = p.assetType === "eu";
+      const activeList = isCrypto ? coins : (isEu ? euAssets : gpwAssets);
       const currentPrice = streamConnected ? getVerifiedPrice(activeList, p.symbol) : null;
+      const matchedAsset = activeList.find((a) => a.symbol.toUpperCase() === p.symbol.toUpperCase());
       let valInvested = p.amount * p.averageBuyPrice;
       let valCurrent = currentPrice === null ? 0 : p.amount * currentPrice;
       if (currentPrice === null) missingCombinedPrices++;
 
-      if (portfolioCurrency === "PLN") {
-        if (isCrypto) {
-          valInvested *= usdPlnRate;
-          valCurrent *= usdPlnRate;
-        }
-      } else { // portfolioCurrency === "USD"
-        if (!isCrypto) {
-          valInvested /= usdPlnRate;
-          valCurrent /= usdPlnRate;
-        }
+      if (isCrypto) {
+        valInvested *= fxRates.USD;
+        valCurrent *= fxRates.USD;
+      } else if (isEu) {
+        const isGbp = matchedAsset?.currency === "GBP" || p.symbol.toUpperCase().endsWith(".L");
+        const euRate = isGbp ? fxRates.GBP : fxRates.EUR;
+        valInvested *= euRate;
+        valCurrent *= euRate;
+      }
+      if (portfolioCurrency === "USD") {
+        valInvested /= fxRates.USD;
+        valCurrent /= fxRates.USD;
       }
       combinedInvested += valInvested;
       combinedCurrent += valCurrent;
@@ -1604,6 +1614,16 @@ export default function App() {
                 >
                   📓 DZIENNIK BEHAWIORALNY
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveMainTab("portfolio")}
+                  className={`px-4 py-2 rounded-lg text-xs font-mono font-bold uppercase tracking-wider transition cursor-pointer ${activeMainTab === "portfolio"
+                      ? "bg-slate-800 text-amber-400 border border-slate-700/80 shadow-md shadow-slate-950/25"
+                      : "text-slate-400 hover:text-slate-200"
+                    }`}
+                >
+                  💼 ANALIZA PORTFELA
+                </button>
               </div>
 
               {/* Quick feedback message */}
@@ -1640,6 +1660,36 @@ export default function App() {
                 activeAssetTab={activeAssetTab}
                 isDemoMode={isDemoMode}
               />
+            )}
+
+            {activeMainTab === "portfolio" && (
+              <React.Suspense fallback={<div className="p-6 text-xs font-mono text-slate-400">Ładowanie analizy portfela...</div>}>
+                <PortfolioAnalyticsView
+                  portfolio={portfolio}
+                  transactions={transactions}
+                  coins={coins}
+                  gpwAssets={gpwAssets}
+                  euAssets={euAssets}
+                  portfolioCurrency={portfolioCurrency}
+                  setPortfolioCurrency={setPortfolioCurrency}
+                  usdPlnRate={usdPlnRate}
+                  fxRates={fxRates}
+                  isDemoMode={isDemoMode}
+                  streamConnected={streamConnected}
+                  portfolioHistory={portfolioHistory}
+                  portfolioTrackingStartedAt={portfolioTrackingStartedAt}
+                  portfolioFirstTransactionAt={portfolioFirstTransactionAt}
+                  portfolioBackfillRunning={portfolioBackfillRunning}
+                  portfolioBackfillErrors={portfolioBackfillErrors}
+                  onSelectAsset={(coin) => {
+                    if (coin.assetType && coin.assetType !== activeAssetTab) {
+                      setActiveAssetTab(coin.assetType);
+                    }
+                    handleSelectCoin(coin);
+                    setActiveMainTab("dashboard");
+                  }}
+                />
+              </React.Suspense>
             )}
 
             {activeMainTab === "dashboard" && (
@@ -1991,8 +2041,8 @@ export default function App() {
                 </div>
 
                 {/* Index Constituents Widget (rendered if selected GPW asset is an index or belongs to one) */}
-                {(selectedCoin?.assetType === "gpw" || selectedCoin?.assetType === "eu") && (() => {
-                  const pool = selectedCoin.assetType === "eu" ? euAssets : gpwAssets;
+                {(selectedCoin?.assetType === "gpw" || selectedCoin?.assetType === "eu" || selectedCoin?.symbol === "CRYPTO-INDEX") && (() => {
+                  const pool = selectedCoin.assetType === "eu" ? euAssets : selectedCoin.assetType === "crypto" ? coins : gpwAssets;
                   const activeIndex = selectedCoin.indexCategory === "index"
                     ? selectedCoin
                     : pool.find(a => a.indexCategory === "index" && a.symbol.toLowerCase() === selectedCoin.indexCategory?.toLowerCase());
@@ -2165,351 +2215,32 @@ export default function App() {
                 </nav>
 
                 {/* WIDGET 1: Price and Trend Alerts Controller */}
-                <div id="alert-creator-section" className={`p-4 lg:p-6 space-y-4 ${rightPanelTab !== "alerts" ? "hidden" : ""}`}>
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold uppercase tracking-widest text-slate-400 flex items-center gap-2">
-                      <Bell className="w-3.5 h-3.5 text-cyan-400" />
-                      Alerty Cenowe ({alerts.filter((a) => a.isActive).length})
-                    </h3>
-                    <span className="text-[10px] text-slate-500 font-mono">Real-time Check</span>
-                  </div>
-
-                  {/* Push permission message helper */}
-                  {pushPermissionStatus === "default" && (
-                    <div className="p-3 bg-slate-900 border border-slate-850 rounded-xl flex flex-col justify-between gap-2">
-                      <p className="text-2xs text-slate-400 leading-normal">
-                        Połącz swój pulpit z powiadomieniami przeglądarki, aby otrzymywać powiadomienia w tle o nagłych skokach cen!
-                      </p>
-                      <button
-                        onClick={handleTogglePushNotifications}
-                        className="w-full text-center py-1 bg-cyan-950 hover:bg-cyan-900 border border-cyan-800/60 text-cyan-300 font-mono text-[10px] uppercase rounded-md transition"
-                      >
-                        Aktywuj Powiadomienia Push
-                      </button>
-                    </div>
-                  )}
-                  <form onSubmit={handleCreateAlert} className="space-y-2.5 bg-slate-950/60 p-3 rounded-lg border border-slate-850">
-                    <div>
-                      <label className="text-2xs text-slate-500 font-mono uppercase block mb-1">Typ Alertu</label>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setNewAlertType("PRICE")}
-                          className={`py-1 text-center text-3xs font-mono font-bold border rounded transition cursor-pointer ${newAlertType === "PRICE" ? "bg-cyan-950 text-cyan-300 border-cyan-800" : "bg-slate-900 text-slate-400 border-slate-855 hover:text-slate-350"
-                            }`}
-                        >
-                          CENA
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setNewAlertType("RSI")}
-                          className={`py-1 text-center text-3xs font-mono font-bold border rounded transition cursor-pointer ${newAlertType === "RSI" ? "bg-cyan-950 text-cyan-300 border-cyan-800" : "bg-slate-900 text-slate-400 border-slate-855 hover:text-slate-350"
-                            }`}
-                        >
-                          RSI
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setNewAlertType("EMA")}
-                          className={`py-1 text-center text-3xs font-mono font-bold border rounded transition cursor-pointer ${newAlertType === "EMA" ? "bg-cyan-950 text-cyan-300 border-cyan-800" : "bg-slate-900 text-slate-400 border-slate-855 hover:text-slate-350"
-                            }`}
-                        >
-                          EMA
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-2xs text-slate-500 font-mono uppercase block mb-1">
-                          {activeAssetTab === "crypto" ? "Kryptowaluta" : "Spółka/Indeks"}
-                        </label>
-                        <select
-                          value={newAlertSymbol}
-                          onChange={(e) => setNewAlertSymbol(e.target.value)}
-                          className="w-full bg-slate-900 border border-slate-850 rounded px-2.5 py-1.5 focus:outline-none focus:border-cyan-500 text-xs font-mono text-white select-none"
-                        >
-                          {activeAssetTab === "crypto" ? (
-                            <>
-                              <option value="BTC">BTC (Bitcoin)</option>
-                              <option value="ETH">ETH (Ethereum)</option>
-                              <option value="SOL">SOL (Solana)</option>
-                              <option value="ADA">ADA (Cardano)</option>
-                              <option value="DOT">DOT (Polkadot)</option>
-                              {/* DeFi */}
-                              <option value="UNI">UNI (Uniswap)</option>
-                              <option value="AAVE">AAVE (Aave)</option>
-                              <option value="MKR">MKR (Maker)</option>
-                              <option value="LDO">LDO (Lido DAO)</option>
-                              {/* Memecoins */}
-                              <option value="DOGE">DOGE (Dogecoin)</option>
-                              <option value="SHIB">SHIB (Shiba Inu)</option>
-                              <option value="PEPE">PEPE (Pepe)</option>
-                              <option value="WIF">WIF (dogwifhat)</option>
-                              <option value="BONK">BONK (Bonk)</option>
-                            </>
-                          ) : (
-                            <>
-                              <option value="WIG20">WIG20 (Index)</option>
-                              <option value="PKN">PKN (Orlen)</option>
-                              <option value="PKO">PKO (PKO BP)</option>
-                              <option value="PEO">PEO (Pekao SA)</option>
-                              <option value="KGH">KGH (KGHM)</option>
-                              <option value="PZU">PZU (PZU SA)</option>
-                              <option value="ALE">ALE (Allegro)</option>
-                              <option value="CDR">CDR (CD Projekt)</option>
-                              <option value="DNP">DNP (Dino Polska)</option>
-                              <option value="LPP">LPP (LPP SA)</option>
-                            </>
-                          )}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="text-2xs text-slate-500 font-mono uppercase block mb-1">Warunek</label>
-                        <select
-                          value={newAlertCondition}
-                          onChange={(e) => setNewAlertCondition(e.target.value as any)}
-                          className="w-full bg-slate-900 border border-slate-855 rounded px-2.5 py-1.5 focus:outline-none focus:border-cyan-500 text-xs font-mono text-white"
-                        >
-                          {newAlertType === "PRICE" && (
-                            <>
-                              <option value="ABOVE">Cena &gt; (Przekroczy)</option>
-                              <option value="BELOW">Cena &lt; (Spadnie poniżej)</option>
-                            </>
-                          )}
-                          {newAlertType === "RSI" && (
-                            <>
-                              <option value="ABOVE">RSI &gt; (Wykupienie)</option>
-                              <option value="BELOW">RSI &lt; (Wyprzedanie)</option>
-                            </>
-                          )}
-                          {newAlertType === "EMA" && (
-                            <>
-                              <option value="ABOVE">Cena &gt; EMA (Przecięcie w górę)</option>
-                              <option value="BELOW">Cena &lt; EMA (Przecięcie w dół)</option>
-                            </>
-                          )}
-                        </select>
-                      </div>
-                    </div>
-
-                    {newAlertType !== "PRICE" && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="text-2xs text-slate-500 font-mono uppercase block mb-1">Interwał</label>
-                          <select
-                            value={newAlertInterval}
-                            onChange={(e) => setNewAlertInterval(e.target.value)}
-                            className="w-full bg-slate-900 border border-slate-855 rounded px-2.5 py-1.5 focus:outline-none focus:border-cyan-500 text-xs font-mono text-white"
-                          >
-                            <option value="1H">1H</option>
-                            <option value="24H">24H (1D)</option>
-                            <option value="7D">7D</option>
-                            <option value="30D">30D</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="text-2xs text-slate-500 font-mono uppercase block mb-1">Okres</label>
-                          <input
-                            type="number"
-                            value={newAlertIndicatorPeriod}
-                            onChange={(e) => setNewAlertIndicatorPeriod(e.target.value)}
-                            placeholder={newAlertType === "RSI" ? "14" : "200"}
-                            required
-                            min="2"
-                            max="500"
-                            className="w-full bg-slate-900 border border-slate-855 focus:border-cyan-500 focus:outline-none rounded px-2.5 py-1.5 text-xs font-mono text-white"
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="text-2xs text-slate-500 font-mono uppercase block mb-1">
-                        {newAlertType === "PRICE" && `Docelowa Cena (${activeAssetTab === "crypto" ? "USD" : "PLN"})`}
-                        {newAlertType === "RSI" && "Wartość progowa RSI (0 - 100)"}
-                        {newAlertType === "EMA" && `Odniesienie do linii EMA (${activeAssetTab === "crypto" ? "USD" : "PLN"})`}
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          type="number"
-                          value={newAlertPrice}
-                          onChange={(e) => setNewAlertPrice(e.target.value)}
-                          placeholder={
-                            newAlertType === "PRICE"
-                              ? (activeAssetTab === "crypto" ? "np. 72000" : "np. 110")
-                              : newAlertType === "RSI"
-                                ? "np. 30 lub 70"
-                                : "Cena spot"
-                          }
-                          step="any"
-                          required
-                          className="flex-1 bg-slate-900 border border-slate-850 focus:border-cyan-500 focus:outline-none rounded px-2.5 py-1.5 text-xs font-mono text-white"
-                        />
-                        <button
-                          type="submit"
-                          className="px-3 bg-cyan-600 hover:bg-cyan-500 hover:text-white rounded text-slate-100 transition flex items-center justify-center cursor-pointer active:scale-95"
-                        >
-                          <Plus className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  </form>
-
-                  {/* Active Alerts List Group */}
-                  <div className="space-y-1.5 max-h-[170px] overflow-y-auto pr-1">
-                    {alerts.map((alert) => {
-                      const isGpwAlert = (alert.assetType || "crypto") === "gpw";
-                      const pref = isGpwAlert ? "" : "$";
-                      const suff = isGpwAlert ? " zł" : "";
-                      const type = alert.alertType || "PRICE";
-                      return (
-                        <div
-                          key={alert.id}
-                          className={`p-2.5 rounded-lg border transition ${alert.isActive
-                              ? "bg-slate-900/50 border-slate-850/80 flex items-center justify-between"
-                              : "bg-slate-950/40 border-slate-900/40 opacity-50 flex items-center justify-between"
-                            }`}
-                        >
-                          <div>
-                            <div className="text-xs font-bold font-mono">
-                              {alert.symbol}{" "}
-                              {type === "PRICE" && (
-                                <>
-                                  {alert.condition === "ABOVE" ? ">" : "<"} {pref}{alert.targetPrice.toLocaleString()}{suff}
-                                </>
-                              )}
-                              {type === "RSI" && (
-                                <span className="text-cyan-400">
-                                  RSI({alert.indicatorPeriod || 14}) {alert.condition === "ABOVE" ? ">" : "<"} {alert.targetPrice} ({alert.interval || "24H"})
-                                </span>
-                              )}
-                              {type === "EMA" && (
-                                <span className="text-violet-400">
-                                  Cena {alert.condition === "ABOVE" ? ">" : "<"} EMA({alert.indicatorPeriod || 200}) ({alert.interval || "24H"})
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[9px] text-slate-500 italic mt-0.5">
-                              {alert.isActive ? "Monitorowanie..." : `Wyzwalany: ${alert.triggeredAt ? new Date(alert.triggeredAt).toLocaleTimeString() : "b/d"}`}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-1.5">
-                            {/* Toggle status indicator */}
-                            <button
-                              onClick={() => handleToggleAlertStatus(alert.id)}
-                              title={alert.isActive ? "Zatrzymaj alert" : "Wznów alert"}
-                              className={`text-[9px] font-mono px-1.5 py-0.5 rounded cursor-pointer ${alert.isActive ? "bg-cyan-950/40 text-cyan-400 border border-cyan-800/40" : "bg-slate-800 text-slate-400"
-                                }`}
-                            >
-                              {alert.isActive ? "Aktywny" : "Pauza"}
-                            </button>
-
-                            {/* Delete alert */}
-                            <button
-                              onClick={() => handleDeleteAlert(alert.id)}
-                              className="p-1 hover:bg-rose-950/30 text-slate-500 hover:text-rose-400 rounded transition cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-
-                    {alerts.length === 0 && (
-                      <div className="text-center py-6 text-slate-500 text-xs font-mono">
-                        Brak zdefiniowanych alertów cenowych.
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Clear triggers */}
-                  {alerts.some((a) => !a.isActive) && (
-                    <button
-                      onClick={handleClearTriggeredAlerts}
-                      className="w-full text-center py-1.5 bg-slate-900 border border-slate-850 hover:bg-slate-850 text-slate-400 font-mono text-[10px] uppercase rounded-md transition cursor-pointer animate-pulse"
-                    >
-                      Przenieś wyzwolone do historii
-                    </button>
-                  )}
-
-                  {/* Historia Wyzwolonych Alertów Panel */}
-                  <div className="pt-3 border-t border-slate-800/60 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-[10px] font-bold uppercase tracking-widest text-slate-400 flex items-center gap-1.5">
-                        <History className="w-3 h-3 text-violet-400 animate-spin-slow" />
-                        Historia Alertów ({alertsHistory.length})
-                      </h4>
-                      {alertsHistory.length > 0 && (
-                        <button
-                          onClick={handleClearAlertsHistory}
-                          className="text-[9px] font-mono text-rose-400 hover:text-rose-300 hover:underline transition cursor-pointer"
-                        >
-                          Wyczyść Historię
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="space-y-1.5 max-h-[140px] overflow-y-auto pr-1">
-                      {alertsHistory.map((alert) => {
-                        const isGpwAlert = (alert.assetType || "crypto") === "gpw";
-                        const pref = isGpwAlert ? "" : "$";
-                        const suff = isGpwAlert ? " zł" : "";
-                        const type = alert.alertType || "PRICE";
-
-                        return (
-                          <div
-                            key={alert.id}
-                            className="p-2 bg-slate-950/40 border border-slate-900/60 rounded text-[10px] font-mono flex flex-col gap-0.5 opacity-80 hover:opacity-100 transition"
-                          >
-                            <div className="flex justify-between items-center text-slate-300">
-                              <span className="font-bold text-white">{alert.symbol}</span>
-                              <span className="text-[8px] text-slate-500">
-                                {alert.triggeredAt ? new Date(alert.triggeredAt).toLocaleString() : "Wyzwalany"}
-                              </span>
-                            </div>
-                            <div className="text-slate-455 text-[9px]">
-                              {type === "PRICE" && (
-                                <>
-                                  Warunek: {alert.condition === "ABOVE" ? "Cena >" : "Cena <"} {pref}{alert.targetPrice.toLocaleString()}{suff}
-                                </>
-                              )}
-                              {type === "RSI" && (
-                                <>
-                                  Warunek: RSI({alert.indicatorPeriod || 14}) {alert.condition === "ABOVE" ? ">" : "<"} {alert.targetPrice} ({alert.interval || "24H"})
-                                </>
-                              )}
-                              {type === "EMA" && (
-                                <>
-                                  Warunek: Cena {alert.condition === "ABOVE" ? ">" : "<"} EMA({alert.indicatorPeriod || 200}) ({alert.interval || "24H"})
-                                </>
-                              )}
-                            </div>
-                            {alert.triggerValue !== undefined && (
-                              <div className="text-[9px] text-cyan-400 font-semibold">
-                                Wyzwalacz: {" "}
-                                {type === "RSI" ? (
-                                  `RSI = ${alert.triggerValue}`
-                                ) : (
-                                  `${pref}${alert.triggerValue.toLocaleString()}${suff}`
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-
-                      {alertsHistory.length === 0 && (
-                        <div className="text-center py-4 text-slate-600 text-[10px] italic font-mono">
-                          Brak historii wyzwolonych alertów.
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                <AlertsSidebar
+                  visible={rightPanelTab === "alerts"}
+                  alerts={alerts}
+                  alertsHistory={alertsHistory}
+                  activeAssetTab={activeAssetTab}
+                  activeAssets={activeAssets}
+                  pushPermissionStatus={pushPermissionStatus}
+                  onTogglePushNotifications={handleTogglePushNotifications}
+                  newAlertType={newAlertType}
+                  setNewAlertType={setNewAlertType}
+                  newAlertSymbol={newAlertSymbol}
+                  setNewAlertSymbol={setNewAlertSymbol}
+                  newAlertCondition={newAlertCondition}
+                  setNewAlertCondition={setNewAlertCondition}
+                  newAlertInterval={newAlertInterval}
+                  setNewAlertInterval={setNewAlertInterval}
+                  newAlertIndicatorPeriod={newAlertIndicatorPeriod}
+                  setNewAlertIndicatorPeriod={setNewAlertIndicatorPeriod}
+                  newAlertPrice={newAlertPrice}
+                  setNewAlertPrice={setNewAlertPrice}
+                  onCreateAlert={handleCreateAlert}
+                  onToggleAlertStatus={handleToggleAlertStatus}
+                  onDeleteAlert={handleDeleteAlert}
+                  onClearTriggeredAlerts={handleClearTriggeredAlerts}
+                  onClearAlertsHistory={handleClearAlertsHistory}
+                />
 
                 {/* WIDGET 2: Zintegrowane Portfolio i Dziennik Transakcji */}
                 <div id="portfolio-tracker-section" className={`p-4 lg:p-6 space-y-4 scroll-mt-14 ${rightPanelTab !== "portfolio" ? "hidden" : ""}`}>
@@ -2663,13 +2394,21 @@ export default function App() {
                         </div>
                       </div>
 
+                      <button
+                        type="button"
+                        onClick={() => setActiveMainTab("portfolio")}
+                        className="w-full py-2 px-3 rounded-lg bg-slate-800/90 hover:bg-cyan-950/60 border border-slate-700 hover:border-cyan-500/50 text-xs font-mono font-semibold text-cyan-300 transition flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <span>💼 Otwórz pełną analizę portfela</span>
+                      </button>
+
                       {/* Allocation spark graph */}
                       <div className="mt-3 flex h-1.5 w-full bg-slate-800 rounded overflow-hidden">
                         {portfolioStats.filteredPortfolio.length === 0 || !portfolioStats.valuationComplete ? (
                           <div className="w-full h-full bg-slate-700"></div>
                         ) : (
                           portfolioStats.filteredPortfolio.map((p) => {
-                            const activeAssetsList = activeAssetTab === "crypto" ? coins : gpwAssets;
+                            const activeAssetsList = activeAssets;
                             const currentPrice = getVerifiedPrice(activeAssetsList, p.symbol);
                             const value = p.amount * (currentPrice ?? 0);
                             const percent = portfolioStats.totalCurrent === 0 ? 0 : (value / portfolioStats.totalCurrent) * 100;
@@ -2718,7 +2457,7 @@ export default function App() {
                           <span>Podział niedostępny bez aktualnych notowań</span>
                         ) : (
                           portfolioStats.filteredPortfolio.map((p) => {
-                            const activeAssetsList = activeAssetTab === "crypto" ? coins : gpwAssets;
+                            const activeAssetsList = activeAssets;
                             const currentPrice = getVerifiedPrice(activeAssetsList, p.symbol);
                             const value = p.amount * (currentPrice ?? 0);
                             const percent = portfolioStats.totalCurrent === 0 ? 0 : (value / portfolioStats.totalCurrent) * 100;
@@ -2732,10 +2471,11 @@ export default function App() {
                       </div>
 
                       {/* Dynamic portfolio listings */}
-                      <div className="text-xs space-y-1.5 max-h-[190px] overflow-y-auto pr-1">
+                      <div className="text-xs space-y-1.5 max-h-[260px] overflow-y-auto pr-1 custom-scrollbar">
                         {portfolioStats.filteredPortfolio.map((p) => {
-                          const activeAssetsList = activeAssetTab === "crypto" ? coins : gpwAssets;
+                          const activeAssetsList = activeAssets;
                           const curPriceRaw = streamConnected ? getVerifiedPrice(activeAssetsList, p.symbol) : null;
+                          const matchedAsset = activeAssetsList.find((a) => a.symbol.toUpperCase() === p.symbol.toUpperCase());
                           const isCrypto = (p.assetType || "crypto") === "crypto";
 
                           let avgBuy = p.averageBuyPrice;
@@ -2750,14 +2490,31 @@ export default function App() {
                           }
 
                           const liveVal = curPrice === null ? null : p.amount * curPrice;
-                          const liveGain = liveVal === null ? null : liveVal - p.amount * avgBuy;
+                          const costBasis = p.amount * avgBuy;
+                          const liveGain = liveVal === null ? null : liveVal - costBasis;
+                          const roiPct = liveGain !== null && costBasis > 0 ? (liveGain / costBasis) * 100 : null;
+                          const sharePct = liveVal !== null && portfolioStats.totalCurrent > 0 ? (liveVal / portfolioStats.totalCurrent) * 100 : null;
 
                           const curPref = portfolioCurrency === "USD" ? "$" : "";
                           const curSign = portfolioCurrency === "PLN" ? " zł" : "";
                           return (
-                            <div key={p.symbol} className="p-2.5 bg-slate-900 border border-slate-850 rounded-xl flex items-center justify-between hover:border-slate-700 transition duration-150">
-                              <div className="flex-1 min-w-0 pr-2">
-                                <span className="font-bold font-mono text-slate-200">{p.symbol}</span>
+                            <div key={p.symbol} className="p-2.5 bg-slate-900 border border-slate-850 rounded-xl flex items-center justify-between hover:border-cyan-500/40 transition duration-150">
+                              <div
+                                className="flex-1 min-w-0 pr-2 cursor-pointer"
+                                onClick={() => { if (matchedAsset) { handleSelectCoin(matchedAsset); setActiveMainTab("dashboard"); } }}
+                                title={matchedAsset ? `Kliknij, aby otworzyć wykres ${p.symbol}` : p.symbol}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold font-mono text-slate-200 hover:text-cyan-400 transition">{p.symbol}</span>
+                                  {roiPct !== null && (
+                                    <span className={`text-[9px] font-mono px-1 py-0.2 rounded ${roiPct >= 0 ? "bg-emerald-950/60 text-emerald-400" : "bg-rose-950/60 text-rose-400"}`}>
+                                      {roiPct >= 0 ? "+" : ""}{roiPct.toFixed(1)}%
+                                    </span>
+                                  )}
+                                  {sharePct !== null && (
+                                    <span className="text-[9px] font-mono text-slate-500">{sharePct.toFixed(0)}%</span>
+                                  )}
+                                </div>
                                 <div className="text-[10px] text-slate-500 font-mono mt-0.5">
                                   {p.amount.toLocaleString(undefined, { maximumFractionDigits: 4 })} szt. @ {curPref}{(avgBuy ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}{curSign}
                                 </div>
@@ -2817,8 +2574,7 @@ export default function App() {
                           .filter((t) => (t.assetType || "crypto") === activeAssetTab && (t.isDemo || false) === isDemoMode)
                           .map((tx) => {
                             const isBuy = tx.type === "BUY";
-                            const curPref = activeAssetTab === "gpw" ? "" : "$";
-                            const curSign = activeAssetTab === "gpw" ? " zł" : "";
+                            const { prefix: curPref, suffix: curSign } = getAssetCurrencyFormat(tx.symbol, tx.assetType || activeAssetTab);
                             return (
                               <div
                                 key={tx.id}
@@ -2919,37 +2675,13 @@ export default function App() {
                             onChange={(e) => setNewTxSymbol(e.target.value)}
                             className="w-full bg-slate-900 border border-slate-850 rounded px-2 py-1.5 focus:outline-none focus:border-cyan-500 text-2xs font-mono text-white"
                           >
-                            {activeAssetTab === "crypto" ? (
-                              <>
-                                <option value="BTC">BTC</option>
-                                <option value="ETH">ETH</option>
-                                <option value="SOL">SOL</option>
-                                <option value="ADA">ADA</option>
-                                <option value="DOT">DOT</option>
-                                <option value="UNI">UNI</option>
-                                <option value="AAVE">AAVE</option>
-                                <option value="MKR">MKR</option>
-                                <option value="LDO">LDO</option>
-                                <option value="DOGE">DOGE</option>
-                                <option value="SHIB">SHIB</option>
-                                <option value="PEPE">PEPE</option>
-                                <option value="WIF">WIF</option>
-                                <option value="BONK">BONK</option>
-                              </>
-                            ) : (
-                              <>
-                                <option value="WIG20">WIG20</option>
-                                <option value="PKN">PKN</option>
-                                <option value="PKO">PKO</option>
-                                <option value="PEO">PEO</option>
-                                <option value="KGH">KGH</option>
-                                <option value="PZU">PZU</option>
-                                <option value="ALE">ALE</option>
-                                <option value="CDR">CDR</option>
-                                <option value="DNP">DNP</option>
-                                <option value="LPP">LPP</option>
-                              </>
-                            )}
+                            {activeAssets
+                              .filter((a) => a.symbol !== "CRYPTO-INDEX")
+                              .map((a) => (
+                                <option key={a.symbol} value={a.symbol}>
+                                  {a.symbol} ({a.name})
+                                </option>
+                              ))}
                           </select>
                         </div>
                       </div>

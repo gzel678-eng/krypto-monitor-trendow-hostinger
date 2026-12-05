@@ -22,6 +22,7 @@ const TEST_FILES = [
   "tests/mainChartUpdate.test.ts",
   "tests/portfolioChart.test.ts",
   "tests/portfolioAnalytics.test.ts",
+  "tests/euAndChartHelpers.test.ts",
 ];
 
 const startedAt = Date.now();

@@ -344,12 +344,110 @@ async function fetchCryptoHistorical(symbol: string, interval: string): Promise<
   return { prices, volumes, labels, opens, highs, lows };
 }
 
+export const CRYPTO_INDEX_SYMBOL = "CRYPTO-INDEX";
+
+export const CRYPTO_INDEX_BASKET: Array<{ symbol: string; weight: number }> = [
+  { symbol: "BTC", weight: 0.25 },
+  { symbol: "ETH", weight: 0.15 },
+  { symbol: "SOL", weight: 0.12 },
+  { symbol: "ADA", weight: 0.08 },
+  { symbol: "DOT", weight: 0.08 },
+  { symbol: "UNI", weight: 0.08 },
+  { symbol: "AAVE", weight: 0.08 },
+  { symbol: "MKR", weight: 0.06 },
+  { symbol: "LDO", weight: 0.05 },
+  { symbol: "DOGE", weight: 0.05 },
+];
+
+export async function fetchCryptoIndexHistorical(interval: string): Promise<HistoricalSeries | null> {
+  const seriesResults = await Promise.all(
+    CRYPTO_INDEX_BASKET.map(async (item) => ({
+      symbol: item.symbol,
+      weight: item.weight,
+      series: await fetchCryptoHistorical(item.symbol, interval),
+    }))
+  );
+
+  const valid = seriesResults.filter(
+    (item): item is { symbol: string; weight: number; series: HistoricalSeries } =>
+      Boolean(item.series && item.series.prices.length >= 2)
+  );
+  if (valid.length === 0) return null;
+
+  // Use the longest constituent series (usually BTC) as the time spine
+  const spine = valid.reduce((best, cur) =>
+    cur.series.labels.length > best.series.labels.length ? cur : best
+  ).series;
+
+  const totalWeight = valid.reduce((sum, item) => sum + item.weight, 0) || 1;
+  const labelMaps = valid.map((item) => {
+    const map = new Map<string, number>();
+    item.series.labels.forEach((lbl, idx) => map.set(lbl, idx));
+    const basePrice = item.series.prices[0] || 1;
+    return { item, map, basePrice };
+  });
+
+  const prices: number[] = [];
+  const volumes: number[] = [];
+  const labels: string[] = [];
+  const opens: number[] = [];
+  const highs: number[] = [];
+  const lows: number[] = [];
+
+  for (let i = 0; i < spine.labels.length; i++) {
+    const lbl = spine.labels[i];
+    let sumClose = 0;
+    let sumOpen = 0;
+    let sumHigh = 0;
+    let sumLow = 0;
+    let sumUsdVol = 0;
+    let coveredWeight = 0;
+
+    for (const { item, map, basePrice } of labelMaps) {
+      const idx = map.get(lbl);
+      if (idx === undefined || basePrice <= 0) continue;
+      const s = item.series;
+      const c = s.prices[idx];
+      const o = s.opens?.[idx] ?? c;
+      const h = s.highs?.[idx] ?? c;
+      const l = s.lows?.[idx] ?? c;
+      const v = s.volumes[idx] ?? 0;
+
+      sumClose += item.weight * (c / basePrice);
+      sumOpen += item.weight * (o / basePrice);
+      sumHigh += item.weight * (h / basePrice);
+      sumLow += item.weight * (l / basePrice);
+      sumUsdVol += v * c;
+      coveredWeight += item.weight;
+    }
+
+    if (coveredWeight <= 0) continue;
+    const normFactor = 1000 / coveredWeight;
+    const closeVal = parseFloat((sumClose * normFactor).toFixed(2));
+    const openVal = parseFloat((sumOpen * normFactor).toFixed(2));
+    const highVal = parseFloat(Math.max(openVal, closeVal, sumHigh * normFactor).toFixed(2));
+    const lowVal = parseFloat(Math.min(openVal, closeVal, sumLow * normFactor).toFixed(2));
+
+    prices.push(closeVal);
+    opens.push(openVal);
+    highs.push(highVal);
+    lows.push(lowVal);
+    volumes.push(Math.round(sumUsdVol * (totalWeight / coveredWeight)));
+    labels.push(lbl);
+  }
+
+  return prices.length >= 2 ? { prices, volumes, labels, opens, highs, lows } : null;
+}
+
 export async function fetchHistoricalSeries(
   symbol: string,
   interval: string,
   assetType: "crypto" | "gpw" | "eu" = "crypto"
 ): Promise<HistoricalSeries | null> {
   try {
+    if (symbol.toUpperCase() === CRYPTO_INDEX_SYMBOL) {
+      return await fetchCryptoIndexHistorical(interval);
+    }
     if (assetType === "gpw" || assetType === "eu") {
       return await fetchGpwHistorical(symbol, interval);
     }

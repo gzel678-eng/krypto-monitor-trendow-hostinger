@@ -1,9 +1,9 @@
 export interface IndexDescription {
   symbol: string;
   name: string;
-  region: "Polska (GPW)" | "Niemcy (Xetra)" | "Wielka Brytania (LSE)" | "Strefa Euro";
+  region: "Polska (GPW)" | "Niemcy (Xetra)" | "Wielka Brytania (LSE)" | "Strefa Euro" | "Rynek Krypto";
   exchange: string;
-  currency: "PLN" | "EUR" | "GBP";
+  currency: "PLN" | "EUR" | "GBP" | "USD (pkt)";
   constituentsCount: string;
   indexType: "Dochodowy (Total Return)" | "Cenowy (Price Return)";
   summary: string;
@@ -188,6 +188,22 @@ export const INDEX_DESCRIPTIONS: Record<string, IndexDescription> = {
     keySectors: "Technologia (ASML, SAP), dobra luksusowe (LVMH), przemysł (Siemens, Airbus), finanse (Allianz, BNP Paribas), energetyka (TotalEnergies)",
     investorNote:
       "Daje zdywersyfikowaną ekspozycję na największe koncerny strefy euro w jednej walucie (EUR), ograniczając ryzyko pojedynczego kraju.",
+  },
+  "CRYPTO-INDEX": {
+    symbol: "CRYPTO-INDEX",
+    name: "Indeks Rynku Krypto (Top 10)",
+    region: "Rynek Krypto",
+    exchange: "Koszyk Binance Spot",
+    currency: "USD (pkt)",
+    constituentsCount: "10 płynnych kryptowalut z limitem wag (BTC 25%, ETH 15%, altcoiny 60%)",
+    indexType: "Cenowy (Price Return)",
+    summary:
+      "Wspólny benchmark szerokiego rynku kryptowalut, zaprojektowany na wzór indeksów giełdowych (jak WIG20 czy DAX). Pozwala ocenić ogólną kondycję rynku krypto niezależnie od dominacji samego Bitcoina.",
+    methodology:
+      "Koszyk 10 reprezentatywnych aktywów ważony z limitem wag: BTC (25%), ETH (15%), SOL (12%), ADA (8%), DOT (8%), UNI (8%), AAVE (8%), MKR (6%), LDO (5%), DOGE (5%). Wartość bazowa wynosi 1 000 pkt.",
+    keySectors: "Layer 1 (BTC, ETH, SOL, ADA, DOT), DeFi (UNI, AAVE, MKR, LDO), segment detaliczny/meme (DOGE)",
+    investorNote:
+      "Służy jako punkt odniesienia do analizy siły relatywnej: jeśli wybrany altcoin rośnie szybciej niż CRYPTO-INDEX, generuje przewagę (alpha) względem szerokiego rynku kryptowalut.",
   },
 };
 
